@@ -1,0 +1,80 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+}
+
+body {
+  @apply text-retro-ink antialiased;
+  background-color: #f8f7f2;
+  background-image:
+    radial-gradient(circle at 12% 12%, rgba(255, 200, 140, 0.4), transparent 45%),
+    radial-gradient(circle at 85% 18%, rgba(110, 214, 172, 0.35), transparent 40%),
+    radial-gradient(circle at 60% 90%, rgba(122, 143, 220, 0.28), transparent 45%),
+    linear-gradient(120deg, rgba(255, 255, 255, 0.8), rgba(255, 248, 235, 0.7));
+  min-height: 100vh;
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140' viewBox='0 0 140 140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.18'/%3E%3C/svg%3E");
+  opacity: 0.35;
+}
+
+::selection {
+  background: rgba(255, 179, 71, 0.45);
+}
+
+@layer utilities {
+  .glass-panel {
+    @apply rounded-3xl border border-white/60 bg-white/75 shadow-bloom backdrop-blur;
+  }
+
+  .note-card {
+    @apply rounded-2xl border border-white/70 bg-white/90 shadow-note backdrop-blur transition-transform duration-300 ease-out hover:-translate-y-1;
+  }
+
+  .chip {
+    @apply inline-flex items-center gap-2 rounded-full border border-white/70 bg-white/70 px-3 py-1 text-xs font-medium text-slate-700 shadow-sm;
+  }
+
+  .celebration-burst {
+    @apply absolute;
+    animation: celebration-burst 2.4s cubic-bezier(0.16, 0.84, 0.3, 1) forwards;
+    filter: drop-shadow(0 18px 16px rgba(15, 23, 42, 0.2));
+    text-shadow: 0 0 18px rgba(255, 255, 255, 0.9);
+    will-change: transform, opacity;
+  }
+}
+
+@keyframes celebration-burst {
+  0% {
+    transform: translate3d(0, 40px, 0) scale(0.4) rotate(-12deg);
+    opacity: 0;
+  }
+  25% {
+    opacity: 1;
+  }
+  55% {
+    transform: translate3d(var(--drift-mid), var(--rise-mid), 0) scale(1.4) rotate(6deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(var(--drift), var(--rise), 0) scale(2.2) rotate(18deg);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

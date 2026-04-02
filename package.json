@@ -1,0 +1,37 @@
+{
+  "name": "retro-bloom",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "node": "22.15.x"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "@liveblocks/client": "^1.9.0",
+    "@liveblocks/node": "^1.9.0",
+    "@liveblocks/react": "^1.9.0",
+    "bcryptjs": "^2.4.3",
+    "next": "^16.1.6",
+    "pg": "^8.20.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "^2.4.6",
+    "@types/node": "20.12.12",
+    "@types/pg": "^8.20.0",
+    "@types/react": "18.3.3",
+    "@types/react-dom": "18.3.0",
+    "autoprefixer": "10.4.19",
+    "eslint": "^9.0.0",
+    "eslint-config-next": "^16.1.6",
+    "postcss": "8.4.38",
+    "tailwindcss": "3.4.7",
+    "typescript": "5.4.5"
+  }
+}
