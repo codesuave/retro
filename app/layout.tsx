@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Fraunces, Space_Grotesk } from "next/font/google";
+import { Analytics } from "@vercel/analytics/next";
 import "./globals.css";
 
 const spaceGrotesk = Space_Grotesk({
@@ -33,6 +34,7 @@ export default function RootLayout({
           <div className="absolute right-10 top-[65vh] h-56 w-56 rounded-full bg-retro-storm/30 blur-[90px] animate-float" />
         </div>
         <div className="relative z-10 min-h-screen">{children}</div>
+        <Analytics />
       </body>
     </html>
   );

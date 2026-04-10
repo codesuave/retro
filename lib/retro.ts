@@ -22,6 +22,8 @@ export type RetroNote = {
   actionStatus?: ActionStatus;
   ownerId?: string;
   ownerName?: string;
+  ownerAvatar?: string;
+  ownerColor?: string;
   carriedFromBoardSlug?: string;
   carriedFromBoardTitle?: string;
   carriedAt?: number;
@@ -72,6 +74,7 @@ export type ThemeCategoryMeta = {
   gradient: string;
   accent: string;
   cta: string;
+  completedLabel?: string;
 };
 
 export type RetroTheme = {
@@ -107,7 +110,8 @@ export const retroThemes: RetroTheme[] = [
         vibe: "Turn insights into gentle, doable experiments.",
         gradient: "from-emerald-100/80 via-emerald-50 to-teal-50",
         accent: "bg-emerald-400",
-        cta: "Plant seed"
+        cta: "Plant seed",
+        completedLabel: "Planted"
       }
     }
   },
@@ -137,7 +141,8 @@ export const retroThemes: RetroTheme[] = [
         vibe: "Pick the next stop and assign a steady captain.",
         gradient: "from-emerald-100/80 via-teal-50 to-cyan-50",
         accent: "bg-emerald-500",
-        cta: "Chart next port"
+        cta: "Chart next port",
+        completedLabel: "Docked"
       }
     }
   },
@@ -167,7 +172,8 @@ export const retroThemes: RetroTheme[] = [
         vibe: "Choose a clear trail and pack what you need.",
         gradient: "from-lime-100/80 via-green-50 to-emerald-50",
         accent: "bg-lime-500",
-        cta: "Mark trail"
+        cta: "Mark trail",
+        completedLabel: "Trail blazed"
       }
     }
   },
@@ -197,7 +203,101 @@ export const retroThemes: RetroTheme[] = [
         vibe: "Decide the next mix move and assign a producer.",
         gradient: "from-violet-100/80 via-fuchsia-50 to-pink-50",
         accent: "bg-violet-400",
-        cta: "Remix step"
+        cta: "Remix step",
+        completedLabel: "Released"
+      }
+    }
+  },
+  {
+    id: "aurora",
+    name: "Aurora Drift",
+    categories: {
+      well: {
+        title: "Light Trails",
+        subtitle: "What went well",
+        vibe: "Catch the moments of momentum that lit up the sprint.",
+        gradient: "from-emerald-100/80 via-cyan-50 to-sky-50",
+        accent: "bg-cyan-400",
+        cta: "Catch light"
+      },
+      didnt: {
+        title: "Whiteouts",
+        subtitle: "What didn't go well",
+        vibe: "Name where the signal blurred and the route got fuzzy.",
+        gradient: "from-slate-100/80 via-blue-50 to-cyan-50",
+        accent: "bg-sky-400",
+        cta: "Mark whiteout"
+      },
+      action: {
+        title: "North Stars",
+        subtitle: "Action items",
+        vibe: "Pick a guiding marker and make the next stretch obvious.",
+        gradient: "from-lime-100/80 via-emerald-50 to-cyan-50",
+        accent: "bg-emerald-400",
+        cta: "Set north star",
+        completedLabel: "Charted"
+      }
+    }
+  },
+  {
+    id: "desert",
+    name: "Desert Bloom",
+    categories: {
+      well: {
+        title: "Golden Hours",
+        subtitle: "What went well",
+        vibe: "Highlight the warm stretches where the team moved in sync.",
+        gradient: "from-orange-100/80 via-amber-50 to-rose-50",
+        accent: "bg-amber-400",
+        cta: "Hold golden hour"
+      },
+      didnt: {
+        title: "Dust Devils",
+        subtitle: "What didn't go well",
+        vibe: "Surface the swirls that scattered focus and slowed the group.",
+        gradient: "from-stone-100/80 via-orange-50 to-yellow-50",
+        accent: "bg-orange-400",
+        cta: "Name dust devil"
+      },
+      action: {
+        title: "Oasis Moves",
+        subtitle: "Action items",
+        vibe: "Choose the next move that makes the path feel livable again.",
+        gradient: "from-emerald-100/80 via-lime-50 to-amber-50",
+        accent: "bg-lime-500",
+        cta: "Map oasis move",
+        completedLabel: "Found oasis"
+      }
+    }
+  },
+  {
+    id: "nocturne",
+    name: "Nocturne",
+    categories: {
+      well: {
+        title: "Blue Notes",
+        subtitle: "What went well",
+        vibe: "Call out the smooth moments worth carrying into the next set.",
+        gradient: "from-indigo-100/80 via-violet-50 to-fuchsia-50",
+        accent: "bg-indigo-400",
+        cta: "Drop blue note"
+      },
+      didnt: {
+        title: "Off Beats",
+        subtitle: "What didn't go well",
+        vibe: "Name the misses, static, and stumbles that broke the groove.",
+        gradient: "from-slate-100/80 via-indigo-50 to-blue-50",
+        accent: "bg-slate-500",
+        cta: "Catch off beat"
+      },
+      action: {
+        title: "Next Set",
+        subtitle: "Action items",
+        vibe: "Line up the next move with a clear lead and a steady tempo.",
+        gradient: "from-purple-100/80 via-violet-50 to-pink-50",
+        accent: "bg-violet-500",
+        cta: "Queue next set",
+        completedLabel: "Played"
       }
     }
   }
@@ -304,6 +404,8 @@ export function normalizeRetroNote(note: Partial<RetroNote>): RetroNote {
     normalized.ownerId = typeof note.ownerId === "string" ? note.ownerId : undefined;
     normalized.ownerName =
       typeof note.ownerName === "string" ? note.ownerName.trim().slice(0, 30) : undefined;
+    normalized.ownerAvatar = typeof note.ownerAvatar === "string" ? note.ownerAvatar : undefined;
+    normalized.ownerColor = typeof note.ownerColor === "string" ? note.ownerColor : undefined;
     normalized.carriedFromBoardSlug =
       typeof note.carriedFromBoardSlug === "string" ? note.carriedFromBoardSlug : undefined;
     normalized.carriedFromBoardTitle =

@@ -11,6 +11,5 @@ export async function register() {
     console.info("[startup] database bootstrap register complete");
   } catch (error) {
     console.error("[startup] database bootstrap register failed", error);
-    throw error;
   }
 }

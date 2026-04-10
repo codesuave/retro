@@ -15,6 +15,7 @@
     "@liveblocks/client": "^1.9.0",
     "@liveblocks/node": "^1.9.0",
     "@liveblocks/react": "^1.9.0",
+    "@vercel/analytics": "^2.0.1",
     "bcryptjs": "^2.4.3",
     "next": "^16.1.6",
     "pg": "^8.20.0",

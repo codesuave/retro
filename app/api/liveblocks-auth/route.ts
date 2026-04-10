@@ -1,6 +1,6 @@
 import { Liveblocks } from "@liveblocks/node";
 import pool from "@/lib/db";
-import { getSessionUser } from "@/lib/auth";
+import { getSessionUser, setActiveGroupForCurrentSession } from "@/lib/auth";
 
 const secret = process.env.LIVEBLOCKS_SECRET_KEY;
 
@@ -8,7 +8,8 @@ const liveblocks = secret ? new Liveblocks({ secret }) : null;
 
 export async function POST(request: Request) {
   if (!liveblocks) {
-    return new Response("Missing LIVEBLOCKS_SECRET_KEY", { status: 403 });
+    console.error("[liveblocks-auth] missing LIVEBLOCKS_SECRET_KEY");
+    return Response.json({ error: "Missing LIVEBLOCKS_SECRET_KEY" }, { status: 500 });
   }
 
   const body = await request.json();
@@ -16,21 +17,50 @@ export async function POST(request: Request) {
   const user = body?.user || {};
 
   if (!room) {
-    return new Response("Missing room", { status: 400 });
+    console.warn("[liveblocks-auth] missing room");
+    return Response.json({ error: "Missing room" }, { status: 400 });
   }
 
   const sessionUser = await getSessionUser();
   if (!sessionUser || !sessionUser.groups.length) {
-    return new Response("Unauthorized", { status: 401 });
+    console.warn("[liveblocks-auth] unauthorized", {
+      room,
+      hasSessionUser: Boolean(sessionUser),
+      groupCount: sessionUser?.groups.length ?? 0
+    });
+    return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const { rows } = await pool.query<{ group_id: string }>(
-    "SELECT group_id FROM boards WHERE slug = $1",
+  const { rows } = await pool.query<{ id: string; group_id: string }>(
+    "SELECT id, group_id FROM boards WHERE slug = $1",
     [room]
   );
   const board = rows[0];
-  if (!board || !sessionUser.groups.some((group) => group.id === board.group_id)) {
-    return new Response("Forbidden", { status: 403 });
+  if (!board) {
+    console.warn("[liveblocks-auth] board missing", {
+      room,
+      userId: sessionUser.id,
+      activeGroupId: sessionUser.activeGroup?.id ?? null,
+      userGroupIds: sessionUser.groups.map((group) => group.id)
+    });
+    return Response.json({ error: "Board not found" }, { status: 404 });
+  }
+
+  const hasBoardAccess = Boolean(board && sessionUser.groups.some((group) => group.id === board.group_id));
+
+  if (!hasBoardAccess) {
+    console.warn("[liveblocks-auth] forbidden", {
+      room,
+      userId: sessionUser.id,
+      activeGroupId: sessionUser.activeGroup?.id ?? null,
+      userGroupIds: sessionUser.groups.map((group) => group.id),
+      boardGroupId: board?.group_id ?? null
+    });
+    return Response.json({ error: "Forbidden" }, { status: 403 });
+  }
+
+  if (sessionUser.activeGroup?.id !== board.group_id) {
+    await setActiveGroupForCurrentSession(board.group_id);
   }
 
   const userId = sessionUser.id;
@@ -48,6 +78,15 @@ export async function POST(request: Request) {
   session.allow(room, session.FULL_ACCESS);
 
   const { status, body: responseBody } = await session.authorize();
+
+  if (status >= 400) {
+    console.error("[liveblocks-auth] authorize failed", {
+      room,
+      userId,
+      status,
+      responseBody
+    });
+  }
 
   return new Response(responseBody, {
     status,

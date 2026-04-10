@@ -31,6 +31,14 @@ body::before {
 }
 
 @layer utilities {
+  .retro-board-stage {
+    background-image: var(--theme-base), var(--theme-veil);
+    background-size: 190% 190%;
+    background-position: 0% 0%;
+    animation: theme-background-pan 34s linear infinite alternate;
+    transition: background-image 700ms ease, background-color 700ms ease;
+  }
+
   .glass-panel {
     @apply rounded-3xl border border-white/60 bg-white/75 shadow-bloom backdrop-blur;
   }
@@ -49,6 +57,92 @@ body::before {
     filter: drop-shadow(0 18px 16px rgba(15, 23, 42, 0.2));
     text-shadow: 0 0 18px rgba(255, 255, 255, 0.9);
     will-change: transform, opacity;
+  }
+
+  .theme-atmosphere {
+    @apply fixed inset-0 overflow-hidden pointer-events-none;
+    z-index: 1;
+    transition: opacity 500ms ease;
+  }
+
+  .theme-atmosphere--visible {
+    opacity: 1;
+  }
+
+  .theme-atmosphere__base,
+  .theme-atmosphere__veil,
+  .theme-atmosphere__orb,
+  .theme-atmosphere__ribbon,
+  .theme-atmosphere__spark,
+  .theme-atmosphere__flame {
+    @apply absolute block;
+    will-change: transform, opacity, filter;
+  }
+
+  .theme-atmosphere__base {
+    inset: -18%;
+    background-size: 190% 190%;
+    filter: blur(20px);
+    opacity: 1;
+    animation:
+      theme-veil-float 24s cubic-bezier(0.42, 0.02, 0.2, 1) infinite alternate,
+      theme-background-pan 40s linear infinite alternate;
+  }
+
+  .theme-atmosphere__veil {
+    inset: -16%;
+    background-size: 190% 190%;
+    filter: blur(38px);
+    opacity: 0.88;
+    mix-blend-mode: screen;
+    animation:
+      theme-veil-drift 28s cubic-bezier(0.42, 0.02, 0.2, 1) infinite alternate,
+      theme-background-pan 46s linear infinite alternate-reverse;
+  }
+
+  .theme-atmosphere__orb {
+    width: var(--size);
+    height: var(--size);
+    border-radius: 9999px;
+    background: radial-gradient(circle at 30% 30%, var(--fill), transparent 72%);
+    filter: blur(8px);
+    opacity: 0.78;
+    animation: theme-orb-float var(--duration, 18s) cubic-bezier(0.42, 0.02, 0.2, 1) infinite alternate;
+    animation-delay: var(--delay, 0s);
+  }
+
+  .theme-atmosphere__ribbon {
+    width: var(--width);
+    height: var(--height);
+    border-radius: 9999px;
+    background: linear-gradient(90deg, transparent 0%, var(--fill) 40%, transparent 100%);
+    filter: blur(14px);
+    opacity: 0.60;
+    animation: theme-ribbon-drift var(--duration, 22s) cubic-bezier(0.42, 0.02, 0.2, 1) infinite alternate;
+    animation-delay: var(--delay, 0s);
+  }
+
+  .theme-atmosphere__spark {
+    width: var(--size);
+    height: var(--size);
+    border-radius: 9999px;
+    background: radial-gradient(circle, var(--fill) 0%, transparent 72%);
+    box-shadow: 0 0 26px var(--glow);
+    opacity: 0;
+    animation: theme-spark-rise var(--duration, 14s) cubic-bezier(0.3, 0, 0.22, 1) infinite;
+    animation-delay: var(--delay, 0s);
+  }
+
+  .theme-atmosphere__flame {
+    width: var(--width);
+    height: var(--height);
+    border-radius: 9999px 9999px 56% 56%;
+    background: radial-gradient(circle at 50% 86%, var(--edge) 0%, var(--fill) 34%, transparent 76%);
+    filter: blur(16px);
+    opacity: 0.84;
+    mix-blend-mode: screen;
+    animation: theme-flame-sway var(--duration, 7s) cubic-bezier(0.42, 0.02, 0.2, 1) infinite alternate;
+    animation-delay: var(--delay, 0s);
   }
 }
 
@@ -70,11 +164,138 @@ body::before {
   }
 }
 
+@keyframes theme-veil-float {
+  0% {
+    transform: translate3d(-1.5%, -1%, 0) scale(0.985);
+  }
+  50% {
+    transform: translate3d(1.5%, 1.5%, 0) scale(1.02);
+  }
+  100% {
+    transform: translate3d(3%, 2.5%, 0) scale(1.045);
+  }
+}
+
+@keyframes theme-background-pan {
+  0% {
+    background-position: 0% 10%;
+  }
+  35% {
+    background-position: 58% 22%;
+  }
+  68% {
+    background-position: 78% 76%;
+  }
+  100% {
+    background-position: 22% 96%;
+  }
+}
+
+@keyframes theme-veil-drift {
+  0% {
+    transform: translate3d(1%, -1.5%, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-1.5%, 1%, 0) scale(1.04);
+  }
+  100% {
+    transform: translate3d(-2.5%, 2%, 0) scale(1.08);
+  }
+}
+
+@keyframes theme-orb-float {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.96);
+  }
+  45% {
+    transform: translate3d(18px, -40px, 0) scale(1.06);
+  }
+  100% {
+    transform: translate3d(32px, 16px, 0) scale(1.02);
+  }
+}
+
+@keyframes theme-ribbon-drift {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(var(--rotate, 0deg)) scaleX(1);
+  }
+  50% {
+    transform: translate3d(36px, -16px, 0) rotate(var(--rotate, 0deg)) scaleX(1.05);
+  }
+  100% {
+    transform: translate3d(-26px, 14px, 0) rotate(var(--rotate, 0deg)) scaleX(1.01);
+  }
+}
+
+@keyframes theme-spark-rise {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.72);
+  }
+  18% {
+    opacity: 0.8;
+  }
+  52% {
+    opacity: 0.92;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--drift-x, 18px), -156px, 0) scale(1.08);
+  }
+}
+
+@keyframes theme-flame-sway {
+  0% {
+    opacity: 0.6;
+    transform: translate3d(0, 8px, 0) scale(0.96) rotate(-2deg);
+  }
+  45% {
+    opacity: 0.9;
+    transform: translate3d(8px, -10px, 0) scale(1.08) rotate(1.5deg);
+  }
+  100% {
+    opacity: 0.66;
+    transform: translate3d(-6px, 4px, 0) scale(1.01) rotate(-1deg);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+
+  .theme-atmosphere__base {
+    animation:
+      theme-veil-float 24s cubic-bezier(0.42, 0.02, 0.2, 1) infinite alternate,
+      theme-background-pan 40s linear infinite alternate !important;
+  }
+
+  .theme-atmosphere__veil {
+    animation:
+      theme-veil-drift 28s cubic-bezier(0.42, 0.02, 0.2, 1) infinite alternate,
+      theme-background-pan 46s linear infinite alternate-reverse !important;
+  }
+
+  .theme-atmosphere__orb {
+    animation: theme-orb-float var(--duration, 18s) cubic-bezier(0.42, 0.02, 0.2, 1) infinite alternate !important;
+    animation-delay: var(--delay, 0s) !important;
+  }
+
+  .theme-atmosphere__ribbon {
+    animation: theme-ribbon-drift var(--duration, 22s) cubic-bezier(0.42, 0.02, 0.2, 1) infinite alternate !important;
+    animation-delay: var(--delay, 0s) !important;
+  }
+
+  .theme-atmosphere__spark {
+    animation: theme-spark-rise var(--duration, 14s) cubic-bezier(0.3, 0, 0.22, 1) infinite !important;
+    animation-delay: var(--delay, 0s) !important;
+  }
+
+  .theme-atmosphere__flame {
+    animation: theme-flame-sway var(--duration, 7s) cubic-bezier(0.42, 0.02, 0.2, 1) infinite alternate !important;
+    animation-delay: var(--delay, 0s) !important;
   }
 }
