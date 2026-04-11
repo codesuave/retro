@@ -92,7 +92,11 @@ const bootstrapStatements = [
     expires_at BIGINT NOT NULL,
     used_at BIGINT,
     created_at BIGINT NOT NULL
-  )`
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_memberships_user_id ON memberships (user_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_boards_group_id ON boards (group_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_board_snapshots_group_id ON board_snapshots (group_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions (user_id)`
 ] as const;
 
 let schemaReadyPromise: Promise<void> | null = null;

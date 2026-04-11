@@ -59,6 +59,7 @@ function HomeContent({
   const [joinCode, setJoinCode] = useState("");
   const [joinError, setJoinError] = useState<string | null>(null);
   const [boards, setBoards] = useState<BoardSummary[]>([]);
+  const [boardsLoading, setBoardsLoading] = useState(false);
   const [boardsError, setBoardsError] = useState("");
   const [carryOpenActions, setCarryOpenActions] = useState(true);
 
@@ -103,14 +104,19 @@ function HomeContent({
   }, []);
 
   const fetchBoards = useCallback(async () => {
-    const response = await fetch("/api/boards");
-    if (!response.ok) {
-      setBoardsError("Unable to load retros.");
-      return;
+    setBoardsLoading(true);
+    try {
+      const response = await fetch("/api/boards");
+      if (!response.ok) {
+        setBoardsError("Unable to load retros.");
+        return;
+      }
+      const data = (await response.json()) as { boards?: BoardSummary[] };
+      setBoardsError("");
+      setBoards(data.boards ?? []);
+    } finally {
+      setBoardsLoading(false);
     }
-    const data = (await response.json()) as { boards?: BoardSummary[] };
-    setBoardsError("");
-    setBoards(data.boards ?? []);
   }, []);
 
   const fetchSession = useCallback(async () => {
@@ -278,6 +284,7 @@ function HomeContent({
     await fetch("/api/auth/logout", { method: "POST" });
     setSessionUser(null);
     setBoards([]);
+    setBoardsLoading(false);
     setBoardsError("");
     setGroupError("");
   };
@@ -724,10 +731,34 @@ function HomeContent({
             <div className="glass-panel space-y-4 p-6">
               <div className="flex items-center justify-between">
                 <h2 className="text-2xl font-display text-slate-900">Previous retros</h2>
-                <span className="chip">{boards.length}</span>
+                {boardsLoading ? null : <span className="chip">{boards.length}</span>}
               </div>
+
+              {boardsLoading && (
+                <div className="overflow-hidden rounded-full h-1 bg-amber-100">
+                  <div
+                    className="h-full rounded-full bg-amber-400 transition-all duration-[3000ms] ease-out"
+                    style={{ width: "85%" }}
+                  />
+                </div>
+              )}
+
               {boardsError ? (
                 <p className="text-sm text-rose-600">{boardsError}</p>
+              ) : boardsLoading ? (
+                <div className="space-y-3">
+                  {[0, 1, 2].map((i) => (
+                    <div key={i} className="note-card p-4 animate-pulse">
+                      <div className="mb-3 h-4 w-3/4 rounded-full bg-slate-200/80" />
+                      <div className="mb-3 h-3 w-1/3 rounded-full bg-slate-100/80" />
+                      <div className="flex gap-2">
+                        <div className="h-5 w-16 rounded-full bg-slate-100/80" />
+                        <div className="h-5 w-20 rounded-full bg-slate-100/80" />
+                        <div className="h-5 w-14 rounded-full bg-slate-100/80" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
               ) : boards.length ? (
                 <div className="space-y-3">
                   {boards.map((board) => (

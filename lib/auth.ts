@@ -99,53 +99,79 @@ export async function getSessionUser(): Promise<SessionUser | null> {
   const token = await getSessionToken();
   if (!token) return null;
 
-  const { rows: sessionRows } = await pool.query<{
-    id: string;
-    user_id: string;
+  const { rows } = await pool.query<{
+    session_id: string;
     active_group_id: string | null;
     expires_at: number;
+    user_id: string;
+    email: string;
+    name: string;
+    group_id: string | null;
+    group_name: string | null;
+    group_code: string | null;
+    group_role: string | null;
+    membership_created_at: number | null;
   }>(
-    "SELECT id, user_id, active_group_id, expires_at FROM sessions WHERE id = $1",
+    `SELECT
+      s.id AS session_id,
+      s.active_group_id,
+      s.expires_at,
+      u.id AS user_id,
+      u.email,
+      u.name,
+      g.id AS group_id,
+      g.name AS group_name,
+      g.code AS group_code,
+      m.role AS group_role,
+      m.created_at AS membership_created_at
+    FROM sessions s
+    JOIN users u ON u.id = s.user_id
+    LEFT JOIN memberships m ON m.user_id = u.id
+    LEFT JOIN groups g ON g.id = m.group_id
+    WHERE s.id = $1
+    ORDER BY m.created_at ASC`,
     [token]
   );
-  const session = sessionRows[0];
-  if (!session) return null;
-  if (session.expires_at < Date.now()) {
-    await destroySession(session.id);
+
+  const first = rows[0];
+  if (!first) return null;
+  if (first.expires_at < Date.now()) {
+    await destroySession(first.session_id);
     return null;
   }
 
-  const { rows: userRows } = await pool.query<{ id: string; email: string; name: string }>(
-    "SELECT id, email, name FROM users WHERE id = $1",
-    [session.user_id]
-  );
-  const user = userRows[0];
-  if (!user) return null;
+  const groups: SessionGroup[] = rows
+    .filter((row) => row.group_id !== null)
+    .map((row) => ({
+      id: row.group_id!,
+      name: row.group_name!,
+      code: row.group_code!,
+      role: row.group_role!
+    }));
 
-  const groups = await getUserGroups(user.id);
   if (!groups.length) {
     return {
-      id: user.id,
-      name: user.name,
-      email: user.email,
+      id: first.user_id,
+      name: first.name,
+      email: first.email,
       groups: [],
       activeGroup: null
     };
   }
 
   const activeGroup =
-    groups.find((group) => group.id === session.active_group_id) ??
+    groups.find((group) => group.id === first.active_group_id) ??
     groups[0] ??
     null;
 
-  if (activeGroup && activeGroup.id !== session.active_group_id) {
-    await pool.query("UPDATE sessions SET active_group_id = $1 WHERE id = $2", [activeGroup.id, session.id]);
+  if (activeGroup && activeGroup.id !== first.active_group_id) {
+    await pool.query("UPDATE sessions SET active_group_id = $1 WHERE id = $2", [activeGroup.id, first.session_id]);
   }
 
   return {
-    id: user.id,
-    name: user.name,
-    email: user.email,
+    id: first.user_id,
+    name: first.name,
+    email: first.email,
     groups,
     activeGroup
   };
