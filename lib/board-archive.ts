@@ -333,7 +333,7 @@ export async function getLatestCarryOverSource(groupId: string, excludeSlug?: st
   if (!snapshot) return null;
 
   const notes = snapshot.notes
-    .filter((note) => note.category === "action" && normalizeActionStatus(note) !== "done")
+    .filter((note) => note.category === "action" && (!note.commitment || ["committed", "in_progress"].includes(note.commitment.status)) && normalizeActionStatus(note) !== "done")
     .map((note) => createCarriedActionNote(note, row));
 
   if (!notes.length) return null;

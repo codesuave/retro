@@ -1,3 +1,4 @@
+import { isManagedBoard } from "@/lib/realtime-server";
 import { NextResponse } from "next/server";
 import pool from "@/lib/db";
 import { getSessionUser } from "@/lib/auth";
@@ -49,6 +50,8 @@ export async function PATCH(
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
+  if (await isManagedBoard(board.id)) return NextResponse.json({ error: "Managed rooms use commands" }, { status: 409 });
+
   const body = (await request.json().catch(() => ({}))) as { title?: string };
   const title = String(body.title || "").trim().slice(0, 60);
   if (!title) {
@@ -56,7 +59,17 @@ export async function PATCH(
   }
 
   const now = Date.now();
-  await pool.query("UPDATE boards SET title = $1, updated_at = $2 WHERE id = $3", [title, now, board.id]);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT id FROM boards WHERE id=$1 FOR UPDATE", [board.id]);
+    if ((await client.query("SELECT 1 FROM board_realtime_state WHERE board_id=$1", [board.id])).rows.length) {
+      await client.query("ROLLBACK");
+      return NextResponse.json({ error: "Managed rooms use commands" }, { status: 409 });
+    }
+    await client.query("UPDATE boards SET title = $1, updated_at = $2 WHERE id = $3", [title, now, board.id]);
+    await client.query("COMMIT");
+  } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }
   return NextResponse.json({
     board: {
       ...board,
@@ -88,6 +101,7 @@ export async function DELETE(
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    await client.query("SELECT id FROM boards WHERE id=$1 FOR UPDATE", [board.id]);
     await client.query("DELETE FROM board_admins WHERE board_id = $1", [board.id]);
     await client.query("DELETE FROM board_snapshots WHERE board_id = $1", [board.id]);
     await client.query("DELETE FROM boards WHERE id = $1", [board.id]);

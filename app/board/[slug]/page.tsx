@@ -1,3 +1,4 @@
+import { getRoomBootstrap } from "@/lib/realtime-server";
 import { redirect } from "next/navigation";
 import RetroBoard from "@/components/RetroBoard";
 import pool from "@/lib/db";
@@ -28,9 +29,12 @@ export default async function BoardPage({ params }: { params: Promise<{ slug: st
   const result = await getBoardSnapshotBySlug(slug);
   const snapshot = result?.snapshot ?? null;
 
+  const initialRoom = await getRoomBootstrap(slug, user, false);
+
   return (
     <RetroBoard
       slug={slug}
+      initialRoom={initialRoom}
       boardTitle={board.title}
       initialSnapshot={snapshot}
       sessionUser={user}

@@ -71,5 +71,6 @@ export const {
   useOthers,
   useSelf,
   useStatus,
+  useErrorListener,
   useUpdateMyPresence
 } = createRoomContext<Presence, Storage>(client);

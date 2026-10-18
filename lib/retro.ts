@@ -1,8 +1,13 @@
+import type { Commitment } from "./journey";
 export type RetroCategory = "well" | "didnt" | "action";
 export type Energy = "low" | "mid" | "high";
 export type ActionStatus = "open" | "in_progress" | "done";
 
 export type RetroNote = {
+  version?: number;
+  revealPosition?: number;
+  linkedNoteIds?: string[];
+  commitment?: Commitment;
   id: string;
   category: RetroCategory;
   text: string;
@@ -333,7 +338,7 @@ export const energyOptions: { id: Energy; label: string; tone: string }[] = [
   { id: "high", label: "Bold", tone: "bg-rose-200 text-rose-700" }
 ];
 
-export const stickerOptions = [
+export const positiveStickerOptions = [
   "✨",
   "🎉",
   "💡",
@@ -345,6 +350,14 @@ export const stickerOptions = [
   "💬",
   "🌟"
 ];
+export const dissatisfactionStickerOptions = ["😕", "😞", "😣", "😤", "😢", "👎"];
+export const cardStampOptions = ["stamp:love", "stamp:idea", "stamp:discuss", "stamp:needs-work"];
+export const stickerOptions = [...positiveStickerOptions, ...dissatisfactionStickerOptions, ...cardStampOptions];
+export const cardStampLabels: Record<string, string> = { "stamp:love": "Love it", "stamp:idea": "Great idea", "stamp:discuss": "Let's discuss", "stamp:needs-work": "Needs work" };
+export const reactionLabels: Record<string, string> = {
+  "✨": "Sparkling", "🎉": "Celebrate", "💡": "Good idea", "🚀": "Let's go", "🌈": "Love this", "🧠": "Insightful", "🪄": "Magic", "🏆": "Great work", "💬": "Let's discuss", "🌟": "Standout",
+  "😕": "Concerned", "😞": "Disappointed", "😣": "Struggling", "😤": "Frustrated", "😢": "Sad", "👎": "Needs improvement"
+};
 
 export const actionStatusOptions: { id: ActionStatus; label: string }[] = [
   { id: "open", label: "Open" },
@@ -374,7 +387,7 @@ export function normalizeRetroNote(note: Partial<RetroNote>): RetroNote {
   const base: RetroNote = {
     id: String(note.id || createId()),
     category,
-    text: String(note.text || "").trim().slice(0, 280),
+    text: String(note.text || "").trim().slice(0, 4000),
     authorId: String(note.authorId || ""),
     author: String(note.author || "Anonymous").slice(0, 30),
     avatar: String(note.avatar || "🌿"),
@@ -384,9 +397,11 @@ export function normalizeRetroNote(note: Partial<RetroNote>): RetroNote {
   };
 
   const normalized: RetroNote = {
+    ...note,
     ...base,
     sticker: typeof note.sticker === "string" ? note.sticker : undefined,
-    voters: Array.isArray(note.voters) ? Array.from(new Set(note.voters.filter(Boolean))) : [],
+    voters: Array.isArray(note.voters) ? Array.from(new Set(note.voters.filter(Boolean))) : note.votes && typeof note.votes === "object" ? Object.keys(note.votes) : [],
+    votes: note.votes,
     reactions: note.reactions && typeof note.reactions === "object" ? note.reactions : {},
     editedAt: typeof note.editedAt === "number" ? note.editedAt : undefined
   };
@@ -443,7 +458,8 @@ export function getBoardStats(notes: RetroNote[]): RetroBoardStats {
       if (note.category === "didnt") acc.didntCount += 1;
       if (note.category === "action") {
         acc.actionCount += 1;
-        if (normalizeActionStatus(note) === "done") {
+        if (note.commitment && (note.commitment.mergedInto || !["committed", "in_progress", "done"].includes(note.commitment.status))) return acc;
+        if ((note.commitment?.status ?? normalizeActionStatus(note)) === "done") {
           acc.completedActionCount += 1;
         } else {
           acc.openActionCount += 1;

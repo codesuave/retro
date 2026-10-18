@@ -1,4 +1,5 @@
 import "server-only";
+import { journeySchema } from "./journey-schema";
 
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow, types } from "pg";
 import { setTimeout as wait } from "timers/promises";
@@ -7,9 +8,12 @@ import { setTimeout as wait } from "timers/promises";
 // Safe for timestamps (ms since epoch fits in JS's 53-bit safe integer range).
 types.setTypeParser(20, (val: string) => Number(val));
 
-const rawPool = new Pool({
+const isLocalDatabase = process.env.RETRO_LOCAL_DATABASE === "true";
+const localDatabaseGlobal = globalThis as typeof globalThis & { retroLocalDatabasePool?: Pool };
+const existingLocalPool = isLocalDatabase ? localDatabaseGlobal.retroLocalDatabasePool : undefined;
+const rawPool = existingLocalPool ?? new Pool({
   connectionString: process.env.DATABASE_URL,
-  max: 5,
+  max: isLocalDatabase ? 1 : 5,
   connectionTimeoutMillis: 10_000,
   idleTimeoutMillis: 30_000,
   idle_in_transaction_session_timeout: 30_000,
@@ -18,14 +22,20 @@ const rawPool = new Pool({
   statement_timeout: 30_000
 });
 
-rawPool.on("error", (error, client) => {
-  const clientWithPid = client as PoolClient & { processID?: number };
-  console.error("[db] pool client error", {
-    message: error.message,
-    code: "code" in error ? error.code : undefined,
-    clientProcessId: clientWithPid.processID ?? null
+if (isLocalDatabase) {
+  localDatabaseGlobal.retroLocalDatabasePool = rawPool;
+}
+
+if (!existingLocalPool) {
+  rawPool.on("error", (error, client) => {
+    const clientWithPid = client as PoolClient & { processID?: number };
+    console.error("[db] pool client error", {
+      message: error.message,
+      code: "code" in error ? error.code : undefined,
+      clientProcessId: clientWithPid.processID ?? null
+    });
   });
-});
+}
 
 const bootstrapStatements = [
   `CREATE TABLE IF NOT EXISTS users (
@@ -85,6 +95,10 @@ const bootstrapStatements = [
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS board_realtime_state (board_id TEXT PRIMARY KEY REFERENCES boards(id) ON DELETE CASCADE, provider TEXT NOT NULL CHECK (provider IN ('ably','liveblocks')), epoch BIGINT NOT NULL, revision BIGINT NOT NULL, state_json TEXT NOT NULL, updated_at BIGINT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS board_realtime_commands (board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE, actor_id TEXT NOT NULL, command_id TEXT NOT NULL, payload_hash TEXT NOT NULL, result_revision BIGINT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(board_id,actor_id,command_id))`,
+  `CREATE TABLE IF NOT EXISTS board_realtime_leases (board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE, user_id TEXT NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY(board_id,user_id))`,
+  ...journeySchema,
   `CREATE TABLE IF NOT EXISTS password_reset_tokens (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -105,6 +119,8 @@ const BOOTSTRAP_LOCK_KEY_2 = 9042117;
 const BOOTSTRAP_LOCK_WAIT_MS = 15_000;
 const BOOTSTRAP_LOCK_POLL_MS = 500;
 
+type SchemaClient = Pick<PoolClient, "query">;
+
 const requiredTables = [
   "users",
   "groups",
@@ -113,11 +129,17 @@ const requiredTables = [
   "sessions",
   "board_admins",
   "board_snapshots",
-  "password_reset_tokens"
+  "password_reset_tokens",
+  "board_realtime_state",
+  "board_realtime_commands",
+  "board_realtime_leases",
+  "board_private_drafts",
+  "board_frozen_drafts",
+  "board_realtime_outbox"
 ] as const;
 
-function isMissingRelationError(error: unknown): error is { code: string } {
-  return typeof error === "object" && error !== null && "code" in error && error.code === "42P01";
+function isSchemaMismatchError(error: unknown): error is { code: string } {
+  return typeof error === "object" && error !== null && "code" in error && (error.code === "42P01" || error.code === "42703");
 }
 
 function isTransientConnectionError(
@@ -143,17 +165,40 @@ function isTransientConnectionError(
   );
 }
 
-async function getMissingTables(client: PoolClient) {
+async function getMissingSchema(client: SchemaClient) {
   const { rows } = await client.query<{ table_name: string; regclass: string | null }>(
     `SELECT table_name, to_regclass(table_name)::text AS regclass
       FROM unnest($1::text[]) AS required(table_name)`,
     [Array.from(requiredTables)]
   );
 
-  return rows.filter((row) => row.regclass === null).map((row) => row.table_name);
+  const missing = rows.filter((row) => row.regclass === null).map((row) => row.table_name);
+  // Table existence alone cannot verify additive migrations. Resolve each column
+  // against the same search path used by application queries.
+  const { rows: columns } = await client.query<{
+    column_name: string;
+    present: boolean;
+    column_default: string | null;
+  }>(
+    `SELECT required.column_name, attribute.attname IS NOT NULL AS present,
+      pg_get_expr(default_value.adbin, default_value.adrelid) AS column_default
+      FROM unnest($1::text[]) AS required(column_name)
+      LEFT JOIN pg_attribute attribute ON attribute.attrelid = to_regclass('board_private_drafts')
+        AND attribute.attname = required.column_name AND NOT attribute.attisdropped
+      LEFT JOIN pg_attrdef default_value ON default_value.adrelid = attribute.attrelid
+        AND default_value.adnum = attribute.attnum`,
+    [["energy", "submitted", "deleted_at"]]
+  );
+  for (const column of columns) {
+    if (!column.present) missing.push(`board_private_drafts.${column.column_name}`);
+    else if (column.column_name === "submitted" && column.column_default !== "false") {
+      missing.push("board_private_drafts.submitted default false");
+    }
+  }
+  return missing;
 }
 
-async function logConnectionContext(client: PoolClient) {
+async function logConnectionContext(client: SchemaClient) {
   const { rows } = await client.query<{
     current_database: string;
     current_schema: string;
@@ -170,7 +215,9 @@ async function logConnectionContext(client: PoolClient) {
   console.info("[db] connection context", rows[0] ?? null);
 }
 
-async function verifySchema(client: PoolClient) {
+async function verifySchema(client: SchemaClient) {
+  const missing = await getMissingSchema(client);
+  if (missing.length) throw new Error(`Database schema verification failed: ${missing.join(", ")}`);
   const { rows } = await client.query<{
     users_regclass: string | null;
     public_users_regclass: string | null;
@@ -183,7 +230,7 @@ async function verifySchema(client: PoolClient) {
   console.info("[db] schema bootstrap verification", rows[0] ?? null);
 }
 
-async function waitForSchemaFromAnotherInstance(client: PoolClient, missingTables: string[]) {
+async function waitForSchemaFromAnotherInstance(client: SchemaClient, missingTables: string[]) {
   const deadline = Date.now() + BOOTSTRAP_LOCK_WAIT_MS;
   let currentMissingTables = missingTables;
 
@@ -194,7 +241,7 @@ async function waitForSchemaFromAnotherInstance(client: PoolClient, missingTable
 
   while (Date.now() < deadline) {
     await wait(BOOTSTRAP_LOCK_POLL_MS);
-    currentMissingTables = await getMissingTables(client);
+    currentMissingTables = await getMissingSchema(client);
 
     if (currentMissingTables.length === 0) {
       console.info("[db] schema appeared while waiting for bootstrap lock");
@@ -208,6 +255,72 @@ async function waitForSchemaFromAnotherInstance(client: PoolClient, missingTable
   return false;
 }
 
+// Used by ensureSchema and migration regression tests with a real PostgreSQL-compatible client.
+export async function bootstrapSchema(client: SchemaClient) {
+  let hasAdvisoryLock = false;
+  try {
+    await logConnectionContext(client);
+
+    let missingTables = await getMissingSchema(client);
+    if (missingTables.length === 0) {
+      console.info("[db] schema bootstrap skipped; all required tables and columns present");
+      await verifySchema(client);
+      return;
+    }
+
+    console.info("[db] schema bootstrap requirements missing", { missingTables });
+    console.info("[db] trying bootstrap advisory lock", {
+      key1: BOOTSTRAP_LOCK_KEY_1,
+      key2: BOOTSTRAP_LOCK_KEY_2
+    });
+
+    const { rows: lockRows } = await client.query<{ locked: boolean }>(
+      "SELECT pg_try_advisory_lock($1, $2) AS locked",
+      [BOOTSTRAP_LOCK_KEY_1, BOOTSTRAP_LOCK_KEY_2]
+    );
+    hasAdvisoryLock = Boolean(lockRows[0]?.locked);
+
+    if (!hasAdvisoryLock) {
+      const schemaAppeared = await waitForSchemaFromAnotherInstance(client, missingTables);
+      if (!schemaAppeared) {
+        throw new Error("Database bootstrap lock is busy and required schema is still missing");
+      }
+
+      await verifySchema(client);
+      return;
+    }
+
+    console.info("[db] acquired bootstrap advisory lock");
+
+    missingTables = await getMissingSchema(client);
+    if (missingTables.length === 0) {
+      console.info("[db] schema bootstrap skipped after lock; all required tables and columns present");
+      await verifySchema(client);
+      return;
+    }
+
+    for (const statement of bootstrapStatements) {
+      await client.query(statement);
+    }
+
+    await verifySchema(client);
+
+    console.info("[db] schema bootstrap completed");
+  } finally {
+    if (hasAdvisoryLock) {
+      try {
+        await client.query("SELECT pg_advisory_unlock($1, $2)", [
+          BOOTSTRAP_LOCK_KEY_1,
+          BOOTSTRAP_LOCK_KEY_2
+        ]);
+        console.info("[db] released bootstrap advisory lock");
+      } catch (unlockError) {
+        console.error("[db] failed to release bootstrap advisory lock", unlockError);
+      }
+    }
+  }
+}
+
 async function ensureSchema() {
   if (schemaReadyPromise) {
     await schemaReadyPromise;
@@ -217,67 +330,9 @@ async function ensureSchema() {
   console.info("[db] schema bootstrap starting");
   schemaReadyPromise = (async () => {
     const client = await rawPool.connect();
-    let hasAdvisoryLock = false;
     try {
-      await logConnectionContext(client);
-
-      let missingTables = await getMissingTables(client);
-      if (missingTables.length === 0) {
-        console.info("[db] schema bootstrap skipped; all tables present");
-        await verifySchema(client);
-        return;
-      }
-
-      console.info("[db] schema bootstrap tables missing", { missingTables });
-      console.info("[db] trying bootstrap advisory lock", {
-        key1: BOOTSTRAP_LOCK_KEY_1,
-        key2: BOOTSTRAP_LOCK_KEY_2
-      });
-
-      const { rows: lockRows } = await client.query<{ locked: boolean }>(
-        "SELECT pg_try_advisory_lock($1, $2) AS locked",
-        [BOOTSTRAP_LOCK_KEY_1, BOOTSTRAP_LOCK_KEY_2]
-      );
-      hasAdvisoryLock = Boolean(lockRows[0]?.locked);
-
-      if (!hasAdvisoryLock) {
-        const schemaAppeared = await waitForSchemaFromAnotherInstance(client, missingTables);
-        if (!schemaAppeared) {
-          throw new Error("Database bootstrap lock is busy and required tables are still missing");
-        }
-
-        await verifySchema(client);
-        return;
-      }
-
-      console.info("[db] acquired bootstrap advisory lock");
-
-      missingTables = await getMissingTables(client);
-      if (missingTables.length === 0) {
-        console.info("[db] schema bootstrap skipped after lock; all tables present");
-        await verifySchema(client);
-        return;
-      }
-
-      for (const statement of bootstrapStatements) {
-        await client.query(statement);
-      }
-
-      await verifySchema(client);
-
-      console.info("[db] schema bootstrap completed");
+      await bootstrapSchema(client);
     } finally {
-      if (hasAdvisoryLock) {
-        try {
-          await client.query("SELECT pg_advisory_unlock($1, $2)", [
-            BOOTSTRAP_LOCK_KEY_1,
-            BOOTSTRAP_LOCK_KEY_2
-          ]);
-          console.info("[db] released bootstrap advisory lock");
-        } catch (unlockError) {
-          console.error("[db] failed to release bootstrap advisory lock", unlockError);
-        }
-      }
       client.release();
     }
   })().catch((error) => {
@@ -307,11 +362,11 @@ async function query<Row extends QueryResultRow = QueryResultRow>(
       return rawPool.query<Row>(text, params);
     }
 
-    if (!isMissingRelationError(error)) {
+    if (!isSchemaMismatchError(error)) {
       throw error;
     }
 
-    console.warn("[db] query hit missing relation, retrying schema bootstrap", {
+    console.warn("[db] query hit missing table or column, retrying schema bootstrap", {
       sql: text.slice(0, 120)
     });
 

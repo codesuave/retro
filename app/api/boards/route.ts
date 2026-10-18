@@ -1,3 +1,6 @@
+import { newJourney } from "@/lib/journey";
+import { defaultRoomState } from "@/lib/realtime-model";
+import { newRoomProvider, writeRoomProjections } from "@/lib/realtime-server";
 import { NextResponse } from "next/server";
 import pool from "@/lib/db";
 import { getSessionUser, setActiveGroupForCurrentSession } from "@/lib/auth";
@@ -81,6 +84,9 @@ export async function POST(request: Request) {
   if (!slug || !title) {
     return NextResponse.json({ error: "Slug and title are required." }, { status: 400 });
   }
+  if (title.length > 60) {
+    return NextResponse.json({ error: "Board title must be 60 characters or fewer." }, { status: 400 });
+  }
 
   const { rows: existingRows } = await pool.query<{ id: string }>(
     "SELECT id FROM boards WHERE slug = $1",
@@ -94,6 +100,8 @@ export async function POST(request: Request) {
   const now = Date.now();
   const boardId = createId();
 
+  const provider = newRoomProvider();
+  const initialSnapshot = buildInitialBoardSnapshot(user.id, carryOver?.notes ?? []);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -105,6 +113,11 @@ export async function POST(request: Request) {
       "INSERT INTO board_admins (board_id, user_id, created_at) VALUES ($1, $2, $3)",
       [boardId, user.id, now]
     );
+    if (provider) {
+      const state = { ...defaultRoomState(title, user.id, initialSnapshot.notes, initialSnapshot.themeId), journey: newJourney(), settings: initialSnapshot.settings, access: initialSnapshot.access };
+      await client.query("INSERT INTO board_realtime_state(board_id,provider,epoch,revision,state_json,updated_at) VALUES($1,$2,1,0,$3,$4)", [boardId,provider,JSON.stringify(state),now]);
+      await writeRoomProjections(client, {id:boardId,slug,title,group_id:activeGroup.id,creator_user_id:user.id}, state, now);
+    }
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK");
@@ -113,11 +126,11 @@ export async function POST(request: Request) {
     client.release();
   }
 
-  await saveBoardSnapshot({
+  if (!provider) await saveBoardSnapshot({
     boardId,
     boardSlug: slug,
     groupId: activeGroup.id,
-    snapshot: buildInitialBoardSnapshot(user.id, carryOver?.notes ?? [])
+    snapshot: initialSnapshot
   });
 
   return NextResponse.json({

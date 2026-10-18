@@ -1,17 +1,25 @@
 "use client";
 
 import Link from "next/link";
+import SideMission from "./game/SideMission";
+import { TimerReadout, useTimerRunning } from "./TimerReadout";
+import { useRetroAudio } from "@/lib/audio/use-retro-audio";
+import JourneyBoard, { PrivateWriting, type JourneyBoardContext } from "./JourneyBoard";
+import ReactionAtmosphere from "./ReactionAtmosphere";
+import ReactionTheater from "./ReactionTheater";
+import CardStamp from "./CardStamp";
+import ColumnRevealSwitch from "./journey/ColumnRevealSwitch";
 import { useRouter } from "next/navigation";
 import {
   memo,
   useCallback,
   useEffect,
   useMemo,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties
 } from "react";
-import { LiveList, LiveObject } from "@liveblocks/client";
 import {
   actionStatusOptions,
   type ActionStatus,
@@ -24,22 +32,19 @@ import {
   normalizeSnapshot,
   pickRandomThemeId,
   retroThemes,
-  stickerOptions,
+  positiveStickerOptions,
+  dissatisfactionStickerOptions,
+  reactionLabels,
+  cardStampOptions,
+  cardStampLabels,
   titleFromSlug,
   RetroCategory,
   RetroBoardSnapshot,
   RetroNote,
   Energy
 } from "@/lib/retro";
-import {
-  RoomProvider,
-  useMutation,
-  useOthers,
-  useSelf,
-  useStorage,
-  useUpdateMyPresence,
-  type CrewMember
-} from "@/lib/liveblocks";
+import { RetroRoomProvider, useRetroRoom } from "@/lib/realtime-room";
+import type { RoomBootstrap, RoomCommand, CrewMember } from "@/lib/realtime-model";
 import {
   avatarOptions,
   colorOptions,
@@ -52,13 +57,13 @@ import {
 import type { SessionUser } from "@/lib/session";
 
 const categoryOrder: RetroCategory[] = ["well", "didnt", "action"];
-const defaultDurationMs = 10 * 60 * 1000;
 const emptyAdmins: string[] = [];
 
 type RetroBoardProps = {
   slug: string;
   boardTitle: string;
   initialSnapshot: RetroBoardSnapshot | null;
+  initialRoom: RoomBootstrap;
   sessionUser?: SessionUser | null;
 };
 
@@ -68,19 +73,6 @@ type Participant = {
   avatar: string;
   color: string;
   isSelf?: boolean;
-};
-
-type CelebrationBurst = {
-  id: string;
-  emoji: string;
-  left: number;
-  top: number;
-  delay: number;
-  size: number;
-  drift: number;
-  driftMid: number;
-  rise: number;
-  riseMid: number;
 };
 
 type ThemeAtmosphereElement = {
@@ -94,7 +86,6 @@ type ThemeAtmosphereConfig = {
   elements: ThemeAtmosphereElement[];
 };
 
-const celebrationEmojis = ["🎉", "✨", "🌼", "🎆", "💥"];
 
 function atmosphereStyle(values: Record<string, string | number>): CSSProperties {
   return values as CSSProperties;
@@ -219,253 +210,38 @@ const themeAtmospheres: Record<string, ThemeAtmosphereConfig> = {
   }
 };
 
-type AmbientVoice = {
-  oscillator: OscillatorNode;
-  gain: GainNode;
-};
-
-type AmbientLoop = {
-  padBus: GainNode;
-  drumBus: GainNode;
-  preFader: GainNode;
-  filter: BiquadFilterNode;
-  compressor: DynamicsCompressorNode;
-  convolver: ConvolverNode;
-  reverbGain: GainNode;
-  timers: number[];
-};
-
-const lofiProgression = [
-  { pad: [62, 65, 69, 72], bass: 38 },  // Dm7
-  { pad: [55, 59, 62, 65], bass: 43 },  // G7
-  { pad: [60, 64, 67, 71], bass: 36 },  // Cmaj7
-  { pad: [57, 60, 64, 67], bass: 33 },  // Am7
-];
-
-function midiToFrequency(note: number) {
-  return 440 * Math.pow(2, (note - 69) / 12);
-}
-
-function createNoiseBuffer(context: AudioContext) {
-  const buffer = context.createBuffer(1, context.sampleRate, context.sampleRate);
-  const data = buffer.getChannelData(0);
-  for (let index = 0; index < data.length; index += 1) {
-    data[index] = Math.random() * 2 - 1;
-  }
-  return buffer;
-}
-
 function stageThemeStyle(scene: ThemeAtmosphereConfig): CSSProperties {
-  return {
-    backgroundImage: `${scene.base}, ${scene.veil}`,
-    backgroundBlendMode: "screen, normal"
-  } as CSSProperties;
-}
-
-// FM synthesis Rhodes electric piano — modulator at 1:1 ratio gives the
-// characteristic bell transient that decays into a warm sine sustain.
-function scheduleLofiPad(
-  ctx: AudioContext,
-  dest: AudioNode,
-  notes: number[],
-  when: number,
-  duration: number,
-  velocity = 1
-) {
-  notes.forEach((midi, i) => {
-    const freq = midiToFrequency(midi);
-    const vel = (i === 0 ? 0.055 : 0.038) * velocity;
-
-    const carrier = ctx.createOscillator();
-    const modulator = ctx.createOscillator();
-    const modDepth = ctx.createGain();
-    const envGain = ctx.createGain();
-
-    carrier.type = "sine";
-    modulator.type = "sine";
-    carrier.frequency.value = freq;
-    modulator.frequency.value = freq; // 1:1 ratio = Rhodes character
-
-    // Modulation index falls from high→low: bright attack, warm sustain
-    const modIdx = freq * 1.1;
-    modDepth.gain.setValueAtTime(modIdx, when);
-    modDepth.gain.exponentialRampToValueAtTime(modIdx * 0.07, when + 0.16);
-    modDepth.gain.exponentialRampToValueAtTime(modIdx * 0.012, when + duration);
-
-    // Amplitude: fast attack, sustain, long tail
-    envGain.gain.setValueAtTime(0.0001, when);
-    envGain.gain.linearRampToValueAtTime(vel, when + 0.012);
-    envGain.gain.exponentialRampToValueAtTime(vel * 0.58, when + 0.22);
-    envGain.gain.exponentialRampToValueAtTime(0.0001, when + duration);
-
-    modulator.connect(modDepth);
-    modDepth.connect(carrier.frequency); // FM modulation
-    carrier.connect(envGain);
-    envGain.connect(dest);
-
-    modulator.start(when);
-    carrier.start(when);
-    modulator.stop(when + duration + 0.1);
-    carrier.stop(when + duration + 0.1);
-    modulator.onended = () => { modulator.disconnect(); modDepth.disconnect(); };
-    carrier.onended = () => { carrier.disconnect(); envGain.disconnect(); };
-  });
-}
-
-function scheduleLofiSub(
-  ctx: AudioContext,
-  dest: AudioNode,
-  midi: number,
-  when: number,
-  velocity = 1
-) {
-  // Sub sine + very faint octave-up harmonic for body
-  [0, 12].forEach((octShift, i) => {
-    const osc = ctx.createOscillator();
-    const filt = ctx.createBiquadFilter();
-    const g = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.value = midiToFrequency(midi + octShift);
-    filt.type = "lowpass";
-    filt.frequency.value = i === 0 ? 280 : 600;
-    filt.Q.value = 0.6;
-    const peak = i === 0 ? 0.20 * velocity : 0.05 * velocity;
-    g.gain.setValueAtTime(0.0001, when);
-    g.gain.linearRampToValueAtTime(peak, when + 0.04);
-    g.gain.exponentialRampToValueAtTime(peak * 0.38, when + 0.55);
-    g.gain.exponentialRampToValueAtTime(0.0001, when + 1.35);
-    osc.connect(filt);
-    filt.connect(g);
-    g.connect(dest);
-    osc.start(when);
-    osc.stop(when + 1.45);
-    osc.onended = () => { osc.disconnect(); filt.disconnect(); g.disconnect(); };
-  });
-}
-
-function scheduleLofiKick(ctx: AudioContext, dest: AudioNode, when: number) {
-  const osc = ctx.createOscillator();
-  const g = ctx.createGain();
-  osc.type = "sine";
-  osc.frequency.setValueAtTime(130, when);
-  osc.frequency.exponentialRampToValueAtTime(44, when + 0.09);
-  g.gain.setValueAtTime(0.6, when);
-  g.gain.exponentialRampToValueAtTime(0.0001, when + 0.36);
-  osc.connect(g);
-  g.connect(dest);
-  osc.start(when);
-  osc.stop(when + 0.40);
-  osc.onended = () => { osc.disconnect(); g.disconnect(); };
-}
-
-function scheduleLofiSnare(
-  ctx: AudioContext,
-  dest: AudioNode,
-  noiseBuffer: AudioBuffer,
-  when: number,
-  accent = false
-) {
-  const src = ctx.createBufferSource();
-  const hp = ctx.createBiquadFilter();
-  const lp = ctx.createBiquadFilter();
-  const g = ctx.createGain();
-  src.buffer = noiseBuffer;
-  hp.type = "highpass";
-  hp.frequency.value = 900;
-  lp.type = "lowpass";
-  lp.frequency.value = 4500;
-  g.gain.setValueAtTime(0.0001, when);
-  g.gain.linearRampToValueAtTime(accent ? 0.016 : 0.009, when + 0.008);
-  g.gain.exponentialRampToValueAtTime(0.0001, when + 0.12);
-  src.connect(hp);
-  hp.connect(lp);
-  lp.connect(g);
-  g.connect(dest);
-  src.start(when);
-  src.stop(when + 0.14);
-  src.onended = () => { src.disconnect(); hp.disconnect(); lp.disconnect(); g.disconnect(); };
-}
-
-function scheduleLofiHat(
-  ctx: AudioContext,
-  dest: AudioNode,
-  noiseBuffer: AudioBuffer,
-  when: number,
-  open = false
-) {
-  const src = ctx.createBufferSource();
-  const hp = ctx.createBiquadFilter();
-  const g = ctx.createGain();
-  src.buffer = noiseBuffer;
-  hp.type = "highpass";
-  hp.frequency.value = 8000;
-  g.gain.setValueAtTime(0.0001, when);
-  g.gain.linearRampToValueAtTime(open ? 0.005 : 0.003, when + 0.004);
-  g.gain.exponentialRampToValueAtTime(0.0001, when + (open ? 0.14 : 0.055));
-  src.connect(hp);
-  hp.connect(g);
-  g.connect(dest);
-  src.start(when);
-  src.stop(when + (open ? 0.16 : 0.07));
-  src.onended = () => { src.disconnect(); hp.disconnect(); g.disconnect(); };
+  return { backgroundImage: `${scene.base}, ${scene.veil}`, backgroundBlendMode: "screen, normal" } as CSSProperties;
 }
 
 export default function RetroBoard({
   slug,
   boardTitle,
   initialSnapshot,
+  initialRoom,
   sessionUser
 }: RetroBoardProps) {
   const [profile, setProfile] = useState<UserProfile>(() => {
-    const loaded = loadProfile(slug);
-    if (!sessionUser) return loaded;
-    const isSameUser = loaded.id === sessionUser.id;
-    const next = {
-      ...loaded,
-      id: sessionUser.id,
-      name: isSameUser ? loaded.name || sessionUser.name : sessionUser.name
-    };
-    saveProfile(next, slug);
-    return next;
+    return { id: sessionUser?.id ?? "server", name: sessionUser?.name ?? "", nameLocked: false, avatar: avatarOptions[0], color: colorOptions[0] };
   });
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      const loaded = loadProfile(slug);
+      const next = sessionUser ? { ...loaded, id: sessionUser.id, name: loaded.id === sessionUser.id ? loaded.name || sessionUser.name : sessionUser.name } : loaded;
+      saveProfile(next, slug);
+      setProfile(next);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [slug, sessionUser]);
   const normalizedSnapshot = useMemo(
     () => normalizeSnapshot(initialSnapshot, sessionUser?.id ?? profile.id),
     [initialSnapshot, profile.id, sessionUser?.id]
   );
   const [initialThemeId] = useState(() => normalizedSnapshot.themeId || pickRandomThemeId());
-  const [initialPresence] = useState(() => ({
-    userId: profile.id,
-    name: profile.name || "Guest",
-    avatar: profile.avatar,
-    color: profile.color
-  }));
-  const [initialStorage] = useState(() => ({
-    notes: new LiveList<LiveObject<RetroNote>>(
-      normalizedSnapshot.notes.map((note) => new LiveObject(note))
-    ),
-    timer: new LiveObject({
-      running: false,
-      remainingMs: defaultDurationMs,
-      durationMs: defaultDurationMs,
-      lastTickAt: null,
-      musicOn: false,
-      ownerId: null,
-      ownerConnectionId: null
-    }),
-    title: new LiveObject({ value: boardTitle || titleFromSlug(slug) }),
-    theme: new LiveObject({ id: initialThemeId }),
-    access: new LiveObject({
-      authorId: normalizedSnapshot.access.authorId || profile.id,
-      admins: normalizedSnapshot.access.admins,
-      coAuthors: normalizedSnapshot.access.admins
-    }),
-    settings: new LiveObject({ sortByVotes: normalizedSnapshot.settings.sortByVotes }),
-    crew: new LiveObject({})
-  }));
 
   return (
-    <RoomProvider id={slug} initialPresence={initialPresence} initialStorage={initialStorage}>
-      <RetroBoardContent
+    <RetroRoomProvider slug={slug} initial={initialRoom} profile={profile}>
+      <RetroBoardSwitch
         slug={slug}
         boardTitle={boardTitle}
         initialSnapshot={normalizedSnapshot}
@@ -474,8 +250,12 @@ export default function RetroBoard({
         initialThemeId={initialThemeId}
         sessionUser={sessionUser ?? null}
       />
-    </RoomProvider>
+    </RetroRoomProvider>
   );
+}
+
+function RetroBoardSwitch(props: React.ComponentProps<typeof RetroBoardContent>) {
+  return <RetroBoardContent {...props} />;
 }
 
 function RetroBoardContent({
@@ -496,80 +276,30 @@ function RetroBoardContent({
   sessionUser: SessionUser | null;
 }) {
   const router = useRouter();
-  const notes = useStorage((root) => {
-    const list = root.notes;
-    if (!list) return null;
-    if (typeof (list as { map?: unknown }).map === "function") {
-      return (list as Array<unknown>).map((note) => {
-        const item = note as { toObject?: () => RetroNote };
-        return typeof item?.toObject === "function" ? item.toObject() : (note as RetroNote);
-      });
-    }
-    if (typeof (list as { get?: unknown }).get === "function") {
-      const output: RetroNote[] = [];
-      const liveList = list as unknown as { length: number; get: (index: number) => unknown };
-      for (let index = 0; index < liveList.length; index += 1) {
-        const note = liveList.get(index) as { toObject?: () => RetroNote };
-        output.push(typeof note?.toObject === "function" ? note.toObject() : (note as RetroNote));
-      }
-      return output;
-    }
-    return null;
-  });
-  const timerState = useStorage((root) => {
-    const timer = root.timer;
-    if (!timer) return null;
-    return {
-      running: readLiveField<boolean>(timer, "running", false),
-      remainingMs: readLiveField<number>(timer, "remainingMs", defaultDurationMs),
-      durationMs: readLiveField<number>(timer, "durationMs", defaultDurationMs),
-      lastTickAt: readLiveField<number | null>(timer, "lastTickAt", null),
-      musicOn: readLiveField<boolean>(timer, "musicOn", false),
-      ownerId: readLiveField<string | null>(timer, "ownerId", null),
-      ownerConnectionId: readLiveField<number | null>(timer, "ownerConnectionId", null)
-    };
-  });
-  const access = useStorage((root) => {
-    const accessState = root.access;
-    if (!accessState) return null;
-    const admins = readLiveField<string[] | null>(
-      accessState as unknown as { get?: (key: string) => string[] | null },
-      "admins",
-      null
-    );
-    return {
-      authorId: readLiveField<string>(accessState, "authorId", ""),
-      admins: admins ?? readLiveField<string[]>(accessState, "coAuthors", [])
-    };
-  });
-  const titleValue = useStorage((root) => {
-    const title = root.title;
-    if (!title) return null;
-    return readLiveField<string>(title, "value", boardTitle || titleFromSlug(slug));
-  });
-  const themeId = useStorage((root) => {
-    const theme = root.theme;
-    if (!theme) return initialThemeId;
-    return readLiveField<string>(theme, "id", initialThemeId);
-  });
-  const settings = useStorage((root) => {
-    const settingsState = root.settings;
-    if (!settingsState) return null;
-    return {
-      sortByVotes: readLiveField<boolean>(settingsState, "sortByVotes", false)
-    };
-  });
-  const storedCrew = useStorage((root) => {
-    if (!root.crew) return {} as Record<string, CrewMember>;
-    return root.crew as unknown as Record<string, CrewMember>;
-  });
-  const updateMyPresence = useUpdateMyPresence();
-  const others = useOthers();
-  const self = useSelf();
-  const isTimerRunning = timerState?.running ?? false;
-  const timerOwnerId = timerState?.ownerId ?? null;
-  const timerOwnerConnectionId = timerState?.ownerConnectionId ?? null;
-  const selfConnectionId = self?.connectionId ?? null;
+  const room = useRetroRoom();
+  const { state, mode, dispatch, updatePresence: updateMyPresence, members, selfConnectionId } = room;
+  const notes = state?.notes ?? null;
+  const rawTimer = state?.timer ?? null;
+  const isTimerRunning = useTimerRunning(rawTimer);
+  const timerState = useMemo(() => mode === "managed" && rawTimer?.running && !isTimerRunning
+    ? { ...rawTimer, running: false, remainingMs: 0, lastTickAt: null }
+    : rawTimer, [mode, rawTimer, isTimerRunning]);
+  const access = state?.access ?? null;
+  const titleValue = state?.title ?? null;
+  const themeId = state?.themeId ?? initialThemeId;
+  const previousTheme = useRef(themeId);
+  useLayoutEffect(() => {
+    if (previousTheme.current === themeId) return;
+    previousTheme.current = themeId;
+    document.documentElement.classList.add("theme-switching");
+    void document.documentElement.offsetHeight;
+    const frame = requestAnimationFrame(() => document.documentElement.classList.remove("theme-switching"));
+    return () => { cancelAnimationFrame(frame); document.documentElement.classList.remove("theme-switching"); };
+  }, [themeId]);
+  const settings = state?.settings ?? null;
+  const storedCrew = state?.crew ?? null;
+  const self = useMemo(() => members.find(member => member.connectionId === selfConnectionId) ?? null, [members, selfConnectionId]);
+  const others = useMemo(() => members.filter(member => member.connectionId !== selfConnectionId), [members, selfConnectionId]);
   const authorId = access?.authorId ?? "";
   const admins = access?.admins ?? emptyAdmins;
   const isAuthor = authorId === profile.id;
@@ -590,16 +320,14 @@ function RetroBoardContent({
     action: "mid"
   });
   const [prompts, setPrompts] = useState<Record<RetroCategory, string>>({
-    well: getRandomPrompt("well"),
-    didnt: getRandomPrompt("didnt"),
-    action: getRandomPrompt("action")
+    well: "A win worth celebrating together.",
+    didnt: "Something that made the work harder.",
+    action: "One small improvement to try next."
   });
-  const [celebrations, setCelebrations] = useState<CelebrationBurst[]>([]);
-  const celebrationTimer = useRef<number | null>(null);
-  const [now, setNow] = useState(() => Date.now());
   const [copyStatus, setCopyStatus] = useState("");
   const [recentCategory, setRecentCategory] = useState<RetroCategory | null>(null);
   const highlightTimer = useRef<number | null>(null);
+  const addingCategories = useRef(new Set<RetroCategory>());
   const [showAvatarPicker, setShowAvatarPicker] = useState(false);
   const [showThemeMenu, setShowThemeMenu] = useState(false);
   const [showAccess, setShowAccess] = useState(false);
@@ -612,46 +340,27 @@ function RetroBoardContent({
   const snapshotSyncTimer = useRef<number | null>(null);
   const lastSyncedTitle = useRef<string | null>(null);
   const lastArchivedFingerprint = useRef<string>(JSON.stringify(initialSnapshot));
-  const reactionCountsRef = useRef<Map<string, number> | null>(null);
   const [isDeletingBoard, setIsDeletingBoard] = useState(false);
   const [isMusicMuted, setIsMusicMuted] = useState(false);
-  const audioContextRef = useRef<AudioContext | null>(null);
-  const musicNodesRef = useRef<AmbientLoop | null>(null);
+  const { ensureAudioContext, startAmbient, stopAmbient, playJazzPreview, playTing, playbackStatus } = useRetroAudio();
   const prevRemainingRef = useRef<number | null>(null);
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    updateMyPresence({
-      userId: profile.id,
-      name: profile.name || "Guest",
-      avatar: profile.avatar,
-      color: profile.color
-    });
+    updateMyPresence(profile);
   }, [profile, updateMyPresence]);
 
-  const registerInCrew = useMutation(({ storage }, member: CrewMember & { id: string }) => {
-    const crew = storage.get("crew");
-    crew.set(member.id, { name: member.name, avatar: member.avatar, color: member.color });
-  }, []);
-
-  // storedCrew is null while Liveblocks storage hasn't loaded yet.
-  // Only register once storage snapshot is available (getStorageSnapshot !== null).
   const storageReady = storedCrew !== null;
+  const publishedProfile = useRef("");
   useEffect(() => {
     if (!storageReady || !profile.id || !profile.name) return;
-    registerInCrew({
-      id: profile.id,
-      name: profile.name || "Guest",
-      avatar: profile.avatar,
-      color: profile.color
-    });
-  }, [storageReady, profile, registerInCrew]);
-
-  useEffect(() => {
-    if (!isTimerRunning) return;
-    const interval = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(interval);
-  }, [isTimerRunning]);
+    const signature = JSON.stringify([profile.id, profile.name, profile.avatar, profile.color]);
+    if (publishedProfile.current === signature) return;
+    const existing = storedCrew?.[profile.id];
+    publishedProfile.current = signature;
+    if (existing?.name === profile.name && existing.avatar === profile.avatar && existing.color === profile.color) return;
+    void dispatch({type:"crew.set",profile:{userId:profile.id,name:profile.name,avatar:profile.avatar,color:profile.color}}).catch(() => { if (publishedProfile.current === signature) publishedProfile.current = ""; });
+  }, [storageReady, storedCrew, profile, dispatch]);
 
   const participants = useMemo(() => {
     const map = new Map<string, Participant>();
@@ -703,7 +412,7 @@ function RetroBoardContent({
   // All crew who have ever been in the room, merged with live online status
   const onlineIds = useMemo(() => new Set(participants.map((p) => p.id)), [participants]);
   const allCrew = useMemo(() => {
-    const entries: Array<CrewMember & { id: string; online: boolean; isSelf: boolean }> = [];
+    const entries: Array<Omit<CrewMember,"userId"> & { id: string; online: boolean; isSelf: boolean }> = [];
     // Start with stored crew (persistent)
     for (const [id, member] of Object.entries(storedCrew ?? {})) {
       const live = participantById.get(id);
@@ -729,15 +438,6 @@ function RetroBoardContent({
       return a.name.localeCompare(b.name);
     });
   }, [storedCrew, participants, participantById, onlineIds, profile.id]);
-
-  const activeConnectionIds = useMemo(() => {
-    const ids = new Set<number>();
-    if (selfConnectionId != null) {
-      ids.add(selfConnectionId);
-    }
-    others.forEach((other) => ids.add(other.connectionId));
-    return ids;
-  }, [others, selfConnectionId]);
 
   const notesByCategory = useMemo(() => {
     const base: Record<RetroCategory, RetroNote[]> = {
@@ -782,333 +482,31 @@ function RetroBoardContent({
   );
   const archiveFingerprint = useMemo(() => JSON.stringify(archiveSnapshot), [archiveSnapshot]);
 
-  const updateTitle = useMutation(({ storage }, value: string) => {
-    const titleStore = storage.get("title");
-    titleStore.set("value", value.slice(0, 60));
-  }, []);
-
-  const updateTheme = useMutation(({ storage }, nextThemeId: string) => {
-    if (!retroThemes.some((theme) => theme.id === nextThemeId)) return;
-    let themeStore = storage.get("theme") as LiveObject<{ id: string }> | null;
-    if (!themeStore) {
-      themeStore = new LiveObject({ id: nextThemeId });
-      storage.set("theme", themeStore);
-      return;
-    }
-    themeStore.set("id", nextThemeId);
-  }, []);
-
-  const addNote = useMutation(({ storage }, note: RetroNote) => {
-    const list = storage.get("notes");
-    list.push(new LiveObject(note));
-  }, []);
-
-  const updateNoteText = useMutation(({ storage }, noteId: string, text: string) => {
-    const list = storage.get("notes");
-    for (let index = 0; index < list.length; index += 1) {
-      const note = list.get(index);
-      if (!note) continue;
-      if (note.get("id") !== noteId) continue;
-      note.set("text", text.slice(0, 280));
-      note.set("editedAt", Date.now());
-      break;
-    }
-  }, []);
-
-  const toggleVote = useMutation(
-    ({ storage }, noteId: string, userId: string) => {
-      const list = storage.get("notes");
-      for (let index = 0; index < list.length; index += 1) {
-        const note = list.get(index);
-        if (!note) continue;
-        if (note.get("id") !== noteId) continue;
-        if (note.get("category") === "action") return;
-        const voters = note.get("voters") as string[] | undefined;
-        const legacyVotes = note.get("votes") as Record<string, string> | undefined;
-        const seedVoters = voters ?? (legacyVotes ? Object.keys(legacyVotes) : []);
-        const hasVoted = seedVoters.includes(userId);
-        const next = hasVoted
-          ? seedVoters.filter((id) => id !== userId)
-          : Array.from(new Set([...seedVoters, userId]));
-        note.set("voters", next);
-        break;
-      }
-    },
-    []
-  );
-
-  const toggleReaction = useMutation(
-    ({ storage }, noteId: string, userId: string, sticker: string) => {
-      if (!stickerOptions.includes(sticker)) return;
-      const list = storage.get("notes");
-      for (let index = 0; index < list.length; index += 1) {
-        const note = list.get(index);
-        if (!note) continue;
-        if (note.get("id") !== noteId) continue;
-        if (note.get("category") === "action") return;
-        const existing = note.get("reactions") as Record<string, string[]> | undefined;
-        const next: Record<string, string[]> = { ...(existing ?? {}) };
-        const current = next[sticker] ?? [];
-        next[sticker] = current.includes(userId)
-          ? current.filter((id) => id !== userId)
-          : [...current, userId];
-        note.set("reactions", next);
-        break;
-      }
-    },
-    []
-  );
-
-  const toggleComplete = useMutation(({ storage }, noteId: string) => {
-    const list = storage.get("notes");
-    for (let index = 0; index < list.length; index += 1) {
-      const note = list.get(index);
-      if (!note) continue;
-      if (note.get("id") !== noteId) continue;
-      const isDone = normalizeActionStatus({
-        category: "action",
-        actionStatus: note.get("actionStatus") as ActionStatus | undefined,
-        completed: Boolean(note.get("completed"))
-      }) === "done";
-      const nextStatus = isDone ? "open" : "done";
-      note.set("actionStatus", nextStatus);
-      note.set("completed", nextStatus === "done");
-      note.set("completedAt", nextStatus === "done" ? Date.now() : undefined);
-      break;
-    }
-  }, []);
-
-  const updateActionDetails = useMutation(
-    (
-      { storage },
-      noteId: string,
-      payload: {
-        ownerId?: string;
-        ownerName?: string;
-        ownerAvatar?: string;
-        ownerColor?: string;
-        actionStatus?: ActionStatus;
-      }
-    ) => {
-      const list = storage.get("notes");
-      for (let index = 0; index < list.length; index += 1) {
-        const note = list.get(index);
-        if (!note) continue;
-        if (note.get("id") !== noteId) continue;
-        if (note.get("category") !== "action") return;
-        if (typeof payload.ownerId === "string") {
-          note.set("ownerId", payload.ownerId);
-        }
-        if (typeof payload.ownerName === "string") {
-          note.set("ownerName", payload.ownerName.slice(0, 30));
-        }
-        if (typeof payload.ownerAvatar === "string") {
-          note.set("ownerAvatar", payload.ownerAvatar);
-        }
-        if (typeof payload.ownerColor === "string") {
-          note.set("ownerColor", payload.ownerColor);
-        }
-        if (payload.actionStatus) {
-          note.set("actionStatus", payload.actionStatus);
-          note.set("completed", payload.actionStatus === "done");
-          note.set("completedAt", payload.actionStatus === "done" ? Date.now() : undefined);
-        }
-        note.set("editedAt", Date.now());
-        break;
-      }
-    },
-    []
-  );
-
-  const handleVote = useCallback(
-    (noteId: string) => {
-      toggleVote(noteId, profile.id);
-    },
-    [toggleVote, profile.id]
-  );
-
-  const handleToggleReaction = useCallback(
-    (noteId: string, sticker: string) => {
-      toggleReaction(noteId, profile.id, sticker);
-    },
-    [toggleReaction, profile.id]
-  );
-
-  const handleUpdateText = useCallback(
-    (noteId: string, text: string) => {
-      updateNoteText(noteId, text);
-    },
-    [updateNoteText]
-  );
-
-  const handleToggleComplete = useCallback(
-    (noteId: string) => {
-      toggleComplete(noteId);
-    },
-    [toggleComplete]
-  );
-
-  const handleUpdateActionDetails = useCallback(
-    (
-      noteId: string,
-      payload: {
-        ownerId?: string;
-        ownerName?: string;
-        ownerAvatar?: string;
-        ownerColor?: string;
-        actionStatus?: ActionStatus;
-      }
-    ) => {
-      updateActionDetails(noteId, payload);
-    },
-    [updateActionDetails]
-  );
-
-  const tickTimer = useMutation(({ storage }) => {
-    const timerState = storage.get("timer");
-    if (!timerState.get("running")) return;
-    const lastTickAt = timerState.get("lastTickAt") || Date.now();
-    const now = Date.now();
-    const remainingMs =
-      (timerState.get("remainingMs") as number | undefined) ??
-      (timerState.get("durationMs") as number | undefined) ??
-      defaultDurationMs;
-    const nextRemaining = Math.max(remainingMs - (now - lastTickAt), 0);
-    timerState.set("remainingMs", nextRemaining);
-    timerState.set("lastTickAt", now);
-    if (nextRemaining === 0) {
-      timerState.set("running", false);
-      timerState.set("lastTickAt", null);
-    }
-  }, []);
-
-  const startTimer = useMutation(
-    ({ storage }, userId: string, connectionId: number | null) => {
-      const timerState = storage.get("timer");
-      if (timerState.get("running")) return;
-      const remainingMs =
-        (timerState.get("remainingMs") as number | undefined) ??
-        (timerState.get("durationMs") as number | undefined) ??
-        defaultDurationMs;
-      const durationMs =
-        (timerState.get("durationMs") as number | undefined) ?? defaultDurationMs;
-      const nextRemaining = remainingMs > 0 ? remainingMs : durationMs;
-      timerState.set("remainingMs", nextRemaining);
-      timerState.set("running", true);
-      timerState.set("lastTickAt", Date.now());
-      timerState.set("ownerId", userId);
-      timerState.set("ownerConnectionId", connectionId);
-    },
-    []
-  );
-
-  const stopTimer = useMutation(({ storage }) => {
-    const timerState = storage.get("timer");
-    if (!timerState.get("running")) return;
-    const lastTickAt = timerState.get("lastTickAt") || Date.now();
-    const now = Date.now();
-    const remainingMs =
-      (timerState.get("remainingMs") as number | undefined) ??
-      (timerState.get("durationMs") as number | undefined) ??
-      defaultDurationMs;
-    const nextRemaining = Math.max(remainingMs - (now - lastTickAt), 0);
-    timerState.set("remainingMs", nextRemaining);
-    timerState.set("running", false);
-    timerState.set("lastTickAt", null);
-    timerState.set("ownerId", null);
-    timerState.set("ownerConnectionId", null);
-  }, []);
-
-  const resetTimer = useMutation(({ storage }) => {
-    const timerState = storage.get("timer");
-    const durationMs =
-      (timerState.get("durationMs") as number | undefined) ?? defaultDurationMs;
-    timerState.set("remainingMs", durationMs);
-    timerState.set("running", false);
-    timerState.set("lastTickAt", null);
-    timerState.set("ownerId", null);
-    timerState.set("ownerConnectionId", null);
-  }, []);
-
-  const setTimerDuration = useMutation(({ storage }, minutes: number) => {
-    const timerState = storage.get("timer");
-    if (timerState.get("running")) return;
-    const durationMs = Math.max(1, Math.floor(minutes)) * 60 * 1000;
-    timerState.set("durationMs", durationMs);
-    timerState.set("remainingMs", durationMs);
-    timerState.set("lastTickAt", null);
-  }, []);
-
-  const toggleMusic = useMutation(({ storage }) => {
-    const timerState = storage.get("timer");
-    const current = (timerState.get("musicOn") as boolean | undefined) ?? false;
-    timerState.set("musicOn", !current);
-  }, []);
-
-  const claimTimerOwner = useMutation(
-    ({ storage }, userId: string, connectionId: number | null) => {
-      const timerState = storage.get("timer");
-      if (!timerState.get("running")) return;
-      timerState.set("ownerId", userId);
-      timerState.set("ownerConnectionId", connectionId);
-      timerState.set("lastTickAt", Date.now());
-    },
-    []
-  );
-
-  const toggleAdmin = useMutation(({ storage }, userId: string, actorId: string) => {
-    const accessState = storage.get("access");
-    const author = (accessState.get("authorId") as string | undefined) ?? "";
-    if (!author || author !== actorId || author === userId) return;
-    const admins =
-      (accessState.get("admins") as string[] | undefined) ??
-      (accessState.get("coAuthors") as string[] | undefined) ??
-      [];
-    const isAdmin = admins.includes(userId);
-    const next = isAdmin ? admins.filter((id) => id !== userId) : [...admins, userId];
-    accessState.set("admins", next);
-    accessState.set("coAuthors", next);
-  }, []);
-
-  const toggleSortByVotes = useMutation(({ storage }) => {
-    let settingsState = storage.get("settings") as LiveObject<{ sortByVotes: boolean }> | null;
-    if (!settingsState) {
-      settingsState = new LiveObject({ sortByVotes: false });
-      storage.set("settings", settingsState);
-    }
-    const current = (settingsState.get("sortByVotes") as boolean | undefined) ?? false;
-    settingsState.set("sortByVotes", !current);
-  }, []);
-
-  useEffect(() => {
-    if (!isTimerRunning) return;
-    const ownerActive =
-      timerOwnerConnectionId != null
-        ? activeConnectionIds.has(timerOwnerConnectionId)
-        : timerOwnerId
-          ? participantById.has(timerOwnerId)
-          : false;
-    if (!ownerActive && canControlTimer) {
-      claimTimerOwner(profile.id, selfConnectionId);
-    }
-  }, [
-    isTimerRunning,
-    timerOwnerConnectionId,
-    timerOwnerId,
-    activeConnectionIds,
-    participantById,
-    canControlTimer,
-    profile.id,
-    selfConnectionId,
-    claimTimerOwner
-  ]);
-
-  useEffect(() => {
-    if (!isTimerRunning) return;
-    if (timerOwnerConnectionId == null || timerOwnerConnectionId !== selfConnectionId) return;
-    const interval = window.setInterval(() => tickTimer(), 1000);
-    return () => window.clearInterval(interval);
-  }, [isTimerRunning, timerOwnerConnectionId, selfConnectionId, tickTimer]);
+  const send = useCallback((command: RoomCommand) => {
+    void dispatch(command).catch(() => {});
+  }, [dispatch]);
+  const updateTitle = (value: string) => dispatch({type:"title.set",value});
+  const updateTheme = (themeId: string) => dispatch({type:"theme.set",themeId});
+  const startTimer = () => send({type:"timer.start"});
+  const stopTimer = () => send({type:"timer.pause"});
+  const resetTimer = () => send({type:"timer.reset"});
+  const setTimerDuration = (minutes: number) => send({type:"timer.duration",minutes});
+  const toggleMusic = useCallback(() => send({type:"timer.music",enabled:!timerState?.musicOn}),[send,timerState?.musicOn]);
+  const toggleSortByVotes = () => send({type:"sort.set",enabled:!sortByVotes});
+  const handleVote = useCallback((noteId: string) => {
+    const note = notes?.find(note=>note.id===noteId);
+    if(note) send({type:"note.vote",noteId,enabled:!getVoters(note).includes(profile.id)});
+  },[notes,profile.id,send]);
+  const handleToggleReaction = useCallback((noteId: string,sticker: string) => {
+    const note = notes?.find(note=>note.id===noteId);
+    if(note) send({type:"note.reaction",noteId,sticker,enabled:!normalizeReactions(note)[sticker]?.includes(profile.id)});
+  },[notes,profile.id,send]);
+  const handleUpdateText = useCallback((noteId: string,text: string,expectedText:string) => dispatch({type:"note.text",noteId,text,expectedText}),[dispatch]);
+  const handleToggleComplete = useCallback((noteId: string) => {
+    const note=notes?.find(note=>note.id===noteId);
+    if(note) send({type:"note.action",noteId,details:{actionStatus:normalizeActionStatus(note)==="done"?"open":"done"}});
+  },[notes,send]);
+  const handleUpdateActionDetails = useCallback((noteId: string, details: Extract<RoomCommand,{type:"note.action"}>["details"]) => dispatch({type:"note.action",noteId,details}),[dispatch]);
 
   const handleNameChange = (value: string) => {
     setProfile((prev) => (prev.nameLocked ? prev : { ...prev, name: value }));
@@ -1141,179 +539,6 @@ function RetroBoardContent({
     });
   };
 
-  const ensureAudioContext = useCallback(async () => {
-    if (typeof window === "undefined") return null;
-    if (!audioContextRef.current) {
-      const AudioContextCtor = window.AudioContext ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!AudioContextCtor) return null;
-      audioContextRef.current = new AudioContextCtor();
-    }
-    if (audioContextRef.current.state === "suspended") {
-      try {
-        await audioContextRef.current.resume();
-      } catch {
-        return audioContextRef.current;
-      }
-    }
-    return audioContextRef.current;
-  }, []);
-
-  const playJazzPreview = useCallback(async () => {
-    const context = await ensureAudioContext();
-    if (!context) return;
-    const previewGain = context.createGain();
-    previewGain.gain.value = 0.18;
-    previewGain.connect(context.destination);
-    scheduleLofiPad(context, previewGain, [60, 64, 67, 71], context.currentTime, 1.4, 1);
-    window.setTimeout(() => previewGain.disconnect(), 1600);
-  }, [ensureAudioContext]);
-
-  const stopAmbient = useCallback(() => {
-    if (!musicNodesRef.current) return;
-    musicNodesRef.current.timers.forEach((id) => window.clearInterval(id));
-    musicNodesRef.current.padBus.disconnect();
-    musicNodesRef.current.drumBus.disconnect();
-    musicNodesRef.current.preFader.disconnect();
-    musicNodesRef.current.convolver.disconnect();
-    musicNodesRef.current.reverbGain.disconnect();
-    musicNodesRef.current.filter.disconnect();
-    musicNodesRef.current.compressor.disconnect();
-    musicNodesRef.current = null;
-  }, []);
-
-  const startAmbient = useCallback(async () => {
-    const context = await ensureAudioContext();
-    if (!context || musicNodesRef.current) return;
-
-    // padBus  → reverb send + dry → preFader → filter → compressor → out
-    // drumBus → dry only          → preFader
-    // Keeping drums out of the convolver prevents hi-hat noise building into hiss.
-    const padBus = context.createGain();
-    padBus.gain.value = 0.11;
-    const drumBus = context.createGain();
-    drumBus.gain.value = 0.11;
-    const preFader = context.createGain();
-    preFader.gain.value = 1;
-
-    // Tape warmth — soft waveshaper saturation on the full mix
-    const saturator = context.createWaveShaper();
-    const satCurve = new Float32Array(256);
-    for (let i = 0; i < 256; i++) {
-      const x = (i * 2) / 256 - 1;
-      satCurve[i] = (Math.PI + 10) * x / (Math.PI + 10 * Math.abs(x));
-    }
-    saturator.curve = satCurve;
-    saturator.oversample = "2x";
-
-    const filter = context.createBiquadFilter();
-    filter.type = "lowpass";
-    filter.frequency.value = 3000;
-    filter.Q.value = 0.22;
-
-    const compressor = context.createDynamicsCompressor();
-    compressor.threshold.value = -18;
-    compressor.knee.value = 12;
-    compressor.ratio.value = 3;
-    compressor.attack.value = 0.004;
-    compressor.release.value = 0.18;
-
-    // Convolution reverb on pads/bass only (not drums)
-    const convolver = context.createConvolver();
-    const irLen = Math.floor(context.sampleRate * 1.8);
-    const irBuf = context.createBuffer(2, irLen, context.sampleRate);
-    for (let ch = 0; ch < 2; ch++) {
-      const d = irBuf.getChannelData(ch);
-      for (let i = 0; i < irLen; i++) {
-        d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / irLen, 2.6);
-      }
-    }
-    convolver.buffer = irBuf;
-    const reverbGain = context.createGain();
-    reverbGain.gain.value = 0.28;
-
-    // Routing:
-    //   padBus  → preFader               (dry pads)
-    //   padBus  → convolver → reverbGain → preFader  (wet reverb on pads only)
-    //   drumBus → preFader               (dry drums, no reverb)
-    //   preFader → saturator → filter → compressor → destination
-    padBus.connect(preFader);
-    padBus.connect(convolver);
-    convolver.connect(reverbGain);
-    reverbGain.connect(preFader);
-    drumBus.connect(preFader);
-    preFader.connect(saturator);
-    saturator.connect(filter);
-    filter.connect(compressor);
-    compressor.connect(context.destination);
-
-    const noiseBuffer = createNoiseBuffer(context);
-    const bpm = 74;
-    const beatMs = 60000 / bpm;
-    const beatSec = 60 / bpm;
-    let beatIndex = 0;
-    let barIndex = 0;
-
-    const playBeat = () => {
-      const step = lofiProgression[barIndex] ?? lofiProgression[0];
-      const beat = beatIndex % 4;
-      const now = context.currentTime;
-
-      // Drums → drumBus (dry, no reverb noise buildup)
-      scheduleLofiHat(context, drumBus, noiseBuffer, now);
-      scheduleLofiHat(context, drumBus, noiseBuffer, now + beatSec * 0.55);
-
-      if (beat === 0) {
-        scheduleLofiKick(context, drumBus, now);
-        scheduleLofiPad(context, padBus, step.pad, now, beatSec * 3.2, 1);
-        scheduleLofiSub(context, padBus, step.bass, now, 1);
-      } else if (beat === 1) {
-        scheduleLofiSnare(context, drumBus, noiseBuffer, now);
-        scheduleLofiHat(context, drumBus, noiseBuffer, now, true);
-      } else if (beat === 2) {
-        // Ghost kick on 3
-        const gOsc = context.createOscillator();
-        const gGain = context.createGain();
-        gOsc.type = "sine";
-        gOsc.frequency.setValueAtTime(100, now);
-        gOsc.frequency.exponentialRampToValueAtTime(44, now + 0.07);
-        gGain.gain.setValueAtTime(0.28, now);
-        gGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
-        gOsc.connect(gGain);
-        gGain.connect(drumBus);
-        gOsc.start(now);
-        gOsc.stop(now + 0.32);
-        gOsc.onended = () => { gOsc.disconnect(); gGain.disconnect(); };
-        scheduleLofiPad(context, padBus, step.pad, now, beatSec * 1.6, 0.52);
-      } else {
-        scheduleLofiSnare(context, drumBus, noiseBuffer, now, true);
-      }
-
-      beatIndex = (beatIndex + 1) % 4;
-      if (beatIndex === 0) {
-        barIndex = (barIndex + 1) % lofiProgression.length;
-      }
-    };
-
-    playBeat();
-    const grooveTimer = window.setInterval(playBeat, beatMs);
-
-    musicNodesRef.current = { padBus, drumBus, preFader, filter, compressor, convolver, reverbGain, timers: [grooveTimer] };
-  }, [ensureAudioContext]);
-
-  const playTing = useCallback(async () => {
-    const context = await ensureAudioContext();
-    if (!context) return;
-    const oscillator = context.createOscillator();
-    const gain = context.createGain();
-    oscillator.type = "sine";
-    oscillator.frequency.value = 880;
-    gain.gain.value = 0.05;
-    oscillator.connect(gain);
-    gain.connect(context.destination);
-    oscillator.start();
-    oscillator.stop(context.currentTime + 0.35);
-  }, [ensureAudioContext]);
-
   const handleCopy = async () => {
     if (typeof window === "undefined") return;
     try {
@@ -1328,7 +553,12 @@ function RetroBoardContent({
   const handleToggleBoardAdmin = async (targetUserId: string, isCurrentlyAdmin: boolean) => {
     if (!isAuthor) return;
     setAccessError("");
-    toggleAdmin(targetUserId, profile.id);
+    if (mode === "managed") {
+      try { await dispatch({type:"admin.set",userId:targetUserId,enabled:!isCurrentlyAdmin}); }
+      catch { setAccessError("Could not update board admin access. Try again."); }
+      return;
+    }
+    await dispatch({type:"admin.set",userId:targetUserId,enabled:!isCurrentlyAdmin});
     try {
       const response = await fetch(`/api/boards/${encodeURIComponent(slug)}/admins`, {
         method: "POST",
@@ -1339,7 +569,7 @@ function RetroBoardContent({
         throw new Error("Could not update admin access.");
       }
     } catch {
-      toggleAdmin(targetUserId, profile.id);
+      await dispatch({type:"admin.set",userId:targetUserId,enabled:isCurrentlyAdmin});
       setAccessError("Could not update board admin access. Try again.");
     }
   };
@@ -1367,33 +597,10 @@ function RetroBoardContent({
     }
   };
 
-  const triggerCelebration = useCallback((emoji?: string, burstCount = 32) => {
-    const bursts: CelebrationBurst[] = Array.from({ length: burstCount }).map(() => {
-      const drift = (Math.random() - 0.5) * 240;
-      const rise = -(Math.random() * 220 + 180);
-      return {
-        id: createId(),
-        emoji: emoji ?? celebrationEmojis[Math.floor(Math.random() * celebrationEmojis.length)] ?? "🎉",
-        left: Math.random() * 92 + 4,
-        top: Math.random() * 70 + 10,
-        delay: Math.random() * 320,
-        size: Math.random() * 18 + 18,
-        drift,
-        driftMid: drift * 0.6,
-        rise,
-        riseMid: rise * 0.6
-      };
-    });
-    setCelebrations(bursts);
-    if (celebrationTimer.current) {
-      window.clearTimeout(celebrationTimer.current);
-    }
-    celebrationTimer.current = window.setTimeout(() => setCelebrations([]), 2400);
-  }, []);
-
-  const handleAddNote = (category: RetroCategory) => {
+  const handleAddNote = async (category: RetroCategory) => {
     const text = drafts[category].trim();
-    if (!text) return;
+    if (!text || addingCategories.current.has(category)) return;
+    addingCategories.current.add(category);
 
     const safeName = sanitizeName(profile.name) || "Anonymous";
     const note: RetroNote = {
@@ -1414,11 +621,8 @@ function RetroBoardContent({
       ownerName: category === "action" ? safeName : undefined
     };
 
-    addNote(note);
-    if (category === "well") {
-      triggerCelebration();
-    }
-    setDrafts((prev) => ({ ...prev, [category]: "" }));
+    try { await dispatch({type:"note.add",note}); } catch { return; } finally { addingCategories.current.delete(category); }
+    setDrafts((prev) => ({ ...prev, [category]: prev[category].trim() === text ? "" : prev[category] }));
     setPrompts((prev) => ({ ...prev, [category]: getRandomPrompt(category) }));
     setRecentCategory(category);
 
@@ -1481,32 +685,6 @@ function RetroBoardContent({
   }, [isTitleEditing, titleValue]);
 
   useEffect(() => {
-    if (!notes) return;
-    const nextCounts = new Map<string, number>();
-    notes.forEach((note) => {
-      if (note.category === "action") return;
-      Object.entries(countReactions(normalizeReactions(note))).forEach(([sticker, count]) => {
-        nextCounts.set(`${note.id}::${sticker}`, count);
-      });
-    });
-
-    const previousCounts = reactionCountsRef.current;
-    reactionCountsRef.current = nextCounts;
-    if (!previousCounts) return;
-
-    for (const [key, count] of nextCounts.entries()) {
-      const previous = previousCounts.get(key) ?? 0;
-      if (count > previous) {
-        const sticker = key.split("::")[1];
-        if (sticker) {
-          triggerCelebration(sticker, 28);
-        }
-        break;
-      }
-    }
-  }, [notes, triggerCelebration]);
-
-  useEffect(() => {
     if (!showThemeMenu) return;
 
     const handlePointerDown = (event: PointerEvent) => {
@@ -1518,6 +696,7 @@ function RetroBoardContent({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setShowThemeMenu(false);
+        themeMenuRef.current?.querySelector<HTMLButtonElement>('button[aria-controls="retro-theme-options"]')?.focus();
       }
     };
 
@@ -1548,7 +727,7 @@ function RetroBoardContent({
   }, [playTing, remainingMs]);
 
   useEffect(() => {
-    if (!canManageBoard || titleValue == null) return;
+    if (mode !== "legacy" || !canManageBoard || titleValue == null) return;
     if (lastSyncedTitle.current == null) {
       lastSyncedTitle.current = titleValue;
       return;
@@ -1574,10 +753,10 @@ function RetroBoardContent({
         setBoardStatus("Could not save board title");
       }
     }, 700);
-  }, [canManageBoard, slug, titleValue]);
+  }, [mode, canManageBoard, slug, titleValue]);
 
   useEffect(() => {
-    if (!notes) return;
+    if (mode !== "legacy" || !notes) return;
     if (archiveFingerprint === lastArchivedFingerprint.current) return;
     if (snapshotSyncTimer.current) {
       window.clearTimeout(snapshotSyncTimer.current);
@@ -1605,14 +784,11 @@ function RetroBoardContent({
         window.clearTimeout(snapshotSyncTimer.current);
       }
     };
-  }, [archiveFingerprint, archiveSnapshot, notes, slug]);
+  }, [mode, archiveFingerprint, archiveSnapshot, notes, slug]);
 
   useEffect(() => {
     return () => {
       stopAmbient();
-      if (celebrationTimer.current) {
-        window.clearTimeout(celebrationTimer.current);
-      }
       if (highlightTimer.current) {
         window.clearTimeout(highlightTimer.current);
       }
@@ -1633,18 +809,19 @@ function RetroBoardContent({
     normalizedTitleDraft.length > 0 &&
     normalizedTitleDraft !== safeTitleValue;
 
-  const handleThemeChange = (nextThemeId: string) => {
+  const handleThemeChange = async (nextThemeId: string) => {
     if (!canChangeTheme || nextThemeId === theme.id) return;
-    updateTheme(nextThemeId);
+    try { await updateTheme(nextThemeId); } catch { return; }
     setShowThemeMenu(false);
+    themeMenuRef.current?.querySelector<HTMLButtonElement>('button[aria-controls="retro-theme-options"]')?.focus();
     setBoardStatus("Theme updated");
     window.setTimeout(() => setBoardStatus(""), 1800);
   };
 
-  const handleTitleSubmit = () => {
+  const handleTitleSubmit = async () => {
     if (!canManageBoard) return;
     const nextTitle = normalizedTitleDraft || displayedBoardTitle;
-    updateTitle(nextTitle);
+    try { await updateTitle(nextTitle); } catch { return; }
     setTitleDraft(nextTitle);
     setIsTitleEditing(false);
   };
@@ -1654,19 +831,12 @@ function RetroBoardContent({
       <div className="flex min-h-screen items-center justify-center px-6">
         <div className="glass-panel w-full max-w-md p-6 text-center">
           <p className="text-sm text-slate-600">Blooming your board...</p>
+          {room.error ? <p role="alert" className="mt-3 text-sm text-rose-700">{room.error}</p> : null}
         </div>
       </div>
     );
   }
 
-  const durationMs = timerState.durationMs || defaultDurationMs;
-  const displayRemainingMs =
-    isTimerRunning && timerState.lastTickAt != null
-      ? Math.max(timerState.remainingMs - (now - timerState.lastTickAt), 0)
-      : timerState.remainingMs;
-  const timerDisplay = formatDuration(displayRemainingMs);
-  const progress =
-    durationMs > 0 ? Math.min(1, Math.max(0, displayRemainingMs / durationMs)) : 0;
   const themeScene = themeAtmospheres[theme.id] ?? themeAtmospheres.garden;
 
   return (
@@ -1675,30 +845,7 @@ function RetroBoardContent({
       style={stageThemeStyle(themeScene)}
     >
       <ThemeAtmosphere themeId={theme.id} />
-      {celebrations.length ? (
-        <div className="pointer-events-none fixed inset-0 z-50 overflow-hidden">
-          {celebrations.map((burst) => (
-            <span
-              key={burst.id}
-              className="celebration-burst"
-              style={
-                {
-                  left: `${burst.left}%`,
-                  top: `${burst.top}%`,
-                  animationDelay: `${burst.delay}ms`,
-                  fontSize: `${burst.size}px`,
-                  "--drift": `${burst.drift}px`,
-                  "--drift-mid": `${burst.driftMid}px`,
-                  "--rise": `${burst.rise}px`,
-                  "--rise-mid": `${burst.riseMid}px`
-                } as CSSProperties
-              }
-            >
-              {burst.emoji}
-            </span>
-          ))}
-        </div>
-      ) : null}
+      <ReactionTheater notes={notes} />
       <div className="relative z-10 mx-auto flex max-w-[96rem] flex-col gap-6 sm:gap-8">
         <header className="glass-panel relative z-30 overflow-visible p-4 sm:p-5">
           <div className="space-y-4">
@@ -1706,12 +853,12 @@ function RetroBoardContent({
               Retro Bloom
             </Link>
             <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
-              <h1 className="min-w-0 flex-1 text-xl font-display text-slate-900 sm:text-3xl">
+              <h1 className="min-w-0 basis-full break-words text-xl font-display text-slate-900 sm:flex-1 sm:basis-auto sm:text-3xl">
                 {displayedBoardTitle}
               </h1>
               <span className="chip">Board code: {slug}</span>
               <span className="chip">Theme: {theme.name}</span>
-              <span className="chip">{participants.length} live now</span>
+              <span className="chip presence-chip"><span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${onlineIds.size ? "bg-emerald-500" : "bg-slate-400"}`} />{onlineIds.size} live now</span>
             </div>
             <div className="flex flex-wrap gap-1.5 sm:gap-2">
               <span className="chip">{boardStats.noteCount} notes</span>
@@ -1720,28 +867,37 @@ function RetroBoardContent({
               {boardStats.carriedActionCount ? (
                 <span className="chip">{boardStats.carriedActionCount} carried over</span>
               ) : null}
+              <span className="chip" role="status">{room.pending ? `Saving ${room.pending} change${room.pending === 1 ? "" : "s"}…` : room.status === "live" ? "Live" : room.status === "connecting" ? "Connecting…" : "Reconnecting · saved state refreshes automatically"}</span>
+              {room.error ? <span role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700">{room.error}</span> : null}
               {boardStatus ? <span className="chip">{boardStatus}</span> : null}
               {archiveStatus ? <span className="chip">{archiveStatus}</span> : null}
             </div>
           </div>
 
-          <div className="grid gap-3 lg:grid-cols-[minmax(0,1.2fr)_minmax(16rem,0.92fr)] xl:grid-cols-[minmax(0,1.15fr)_minmax(0,0.98fr)_17rem]">
+          <details className="session-tools">
+            <summary className="session-tools-trigger">
+              <span><span className="block font-semibold text-slate-800">Session tools</span><span className="block text-xs text-slate-500">Participants, timer and board settings</span></span>
+              <span className="session-tools-preview"><TimerReadout timer={timerState} className="tabular-nums" /><span className="text-xs text-slate-500">{isTimerRunning ? "Running" : "Paused"}</span><span aria-hidden="true" className="session-tools-disclosure"><svg className="session-tools-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="m8 5 7 7-7 7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg></span></span>
+            </summary>
+          <div className="session-tools-content grid gap-3 lg:grid-cols-[minmax(0,1.2fr)_minmax(16rem,0.92fr)] xl:grid-cols-[minmax(0,1.15fr)_minmax(0,0.98fr)_17rem]">
           <div className="rounded-3xl border border-white/70 bg-white/60 p-3 shadow-sm lg:col-span-2 xl:col-span-1 xl:col-start-1 xl:row-start-1">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="text-base font-display text-slate-900">Crew in bloom</h3>
+                <h3 className="text-base font-display text-slate-900">Participants</h3>
+                <p className="mt-1 text-xs text-slate-500">{onlineIds.size} online · {allCrew.length} saved members</p>
               </div>
               <span className="chip">{onlineIds.size} online</span>
             </div>
-            <div className="mt-3 flex gap-2 overflow-x-auto pb-1 md:flex-wrap md:overflow-visible md:pb-0">
+            <div className="crew-list mt-3 flex flex-wrap gap-2 overflow-y-auto pb-1">
               {allCrew.length ? (
                 allCrew.map((entry) => (
                   <div
                     key={entry.id}
-                    className={`flex min-w-fit shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 md:shrink ${
+                    title={entry.online ? "Online now" : "Saved member · currently offline"}
+                    className={`flex min-w-0 max-w-full items-center gap-2 rounded-full border px-3 py-1.5 ${
                       entry.online
                         ? "border-white/70 bg-white/75"
-                        : "border-white/40 bg-white/40 opacity-60"
+                        : "border-slate-200/70 bg-white/70"
                     }`}
                   >
                     <span className="flex min-w-0 items-center gap-2">
@@ -1758,13 +914,13 @@ function RetroBoardContent({
                           }`}
                         />
                       </span>
-                      <span className="whitespace-nowrap text-sm font-semibold text-slate-800">
+                      <span className="truncate text-sm font-semibold text-slate-800">
                         {entry.name}
                         {entry.isSelf ? " (you)" : ""}
                       </span>
                     </span>
                     <span className="text-[10px] uppercase tracking-[0.2em] text-slate-400">
-                      {entry.id === authorId ? "Creator" : admins.includes(entry.id) ? "Admin" : "Crew"}
+                      {entry.id === authorId ? "Creator" : admins.includes(entry.id) ? "Admin" : ""}
                     </span>
                   </div>
                 ))
@@ -1812,13 +968,15 @@ function RetroBoardContent({
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <button
                 onClick={() => setShowAvatarPicker((prev) => !prev)}
+                aria-expanded={showAvatarPicker}
+                aria-controls="avatar-tools"
                 className="rounded-full border border-white/70 bg-white/80 px-2.5 py-1 text-[11px] font-semibold text-slate-600"
               >
                 {showAvatarPicker ? "Hide avatar tools" : "Customize avatar"}
               </button>
             </div>
             {showAvatarPicker ? (
-              <>
+              <div id="avatar-tools" className="retro-panel-enter">
                 <div className="mt-3 grid grid-cols-5 gap-2">
                   {avatarOptions.map((avatar) => (
                     <button
@@ -1846,7 +1004,7 @@ function RetroBoardContent({
                     />
                   ))}
                 </div>
-              </>
+              </div>
             ) : null}
           </div>
 
@@ -1862,13 +1020,11 @@ function RetroBoardContent({
                 </div>
               </div>
               <div
-                className={`mt-2 flex flex-wrap items-center justify-between gap-2 ${isTimerRunning ? "animate-pulseGlow" : ""}`}
+                className={`timer-face mt-2 flex flex-wrap items-center justify-between gap-2 ${isTimerRunning ? "timer-face-running" : ""}`}
               >
-                <span className="text-2xl font-display text-slate-900">{timerDisplay}</span>
+                <TimerReadout timer={timerState} className="text-2xl font-display text-slate-900" />
                 <div className="flex items-center gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-500">
-                    {Math.ceil(displayRemainingMs / 60000)} min
-                  </span>
+                  <TimerReadout timer={timerState} variant="minutes" className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-500" />
                   <button
                     onClick={handleSharedMusicToggle}
                     disabled={!canControlTimer}
@@ -1896,11 +1052,10 @@ function RetroBoardContent({
                   </button>
                 </div>
               </div>
+              {playbackStatus === "loading" ? <p role="status" className="mt-2 text-xs text-slate-500">Loading music…</p> : null}
+              {playbackStatus === "blocked" || playbackStatus === "error" ? <button type="button" className="mt-2 text-xs font-semibold text-slate-600 underline underline-offset-2" onClick={() => void startAmbient()}>{playbackStatus === "blocked" ? "Enable music playback" : "Retry music playback"}</button> : null}
               <div className="mt-2 h-2 w-full rounded-full bg-white/70">
-                <div
-                  className="h-full rounded-full bg-slate-900 transition-all duration-700 ease-out"
-                  style={{ width: `${progress * 100}%` }}
-                />
+                <TimerReadout timer={timerState} variant="progress" className="h-full rounded-full bg-slate-900 transition-[width] duration-200 ease-linear" />
               </div>
               <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
                 {[5, 10, 15].map((minutes) => (
@@ -1923,7 +1078,7 @@ function RetroBoardContent({
                       if (!isTimerRunning && timerState.musicOn && !isMusicMuted) {
                         void ensureAudioContext();
                       }
-                      isTimerRunning ? stopTimer() : startTimer(profile.id, selfConnectionId);
+                      isTimerRunning ? stopTimer() : startTimer();
                     }
                   }}
                   disabled={!canControlTimer}
@@ -1934,7 +1089,7 @@ function RetroBoardContent({
                   }`}
                 >
                   {isTimerRunning ? <PauseIcon className="h-3.5 w-3.5" /> : <PlayIcon className="h-3.5 w-3.5" />}
-                  {isTimerRunning ? "Stop" : "Start"}
+                  {isTimerRunning ? "Pause" : "Start"}
                 </button>
                 <button
                   onClick={() => {
@@ -1988,6 +1143,13 @@ function RetroBoardContent({
                       className="flex w-full items-center gap-3 rounded-2xl border border-white/70 bg-white/90 px-3 py-2 text-left transition hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-amber-200"
                       aria-haspopup="listbox"
                       aria-expanded={showThemeMenu}
+                      aria-controls="retro-theme-options"
+                      onKeyDown={(event) => {
+                        if (event.key !== "ArrowDown") return;
+                        event.preventDefault();
+                        setShowThemeMenu(true);
+                        requestAnimationFrame(() => themeMenuRef.current?.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]')?.focus());
+                      }}
                     >
                       <span className="flex h-9 w-9 flex-none items-center justify-center rounded-full border border-white/70 bg-white/85 text-slate-500">
                         <PaletteIcon className="h-4 w-4" />
@@ -2004,9 +1166,15 @@ function RetroBoardContent({
                         }`}
                       />
                     </button>
-                    {showThemeMenu ? (
-                      <div className="absolute left-0 right-0 z-30 mt-2 rounded-2xl border border-white/80 bg-white/95 p-1.5 shadow-xl backdrop-blur">
-                        <div role="listbox" aria-label="Choose theme" className="max-h-72 overflow-y-auto">
+                      <div id="retro-theme-options" data-open={showThemeMenu} aria-hidden={!showThemeMenu} className="retro-popover absolute left-0 right-0 z-30 mt-2 rounded-2xl border border-white/80 bg-white/95 p-1.5 shadow-xl backdrop-blur">
+                        <div role="listbox" aria-label="Choose theme" className="max-h-72 overflow-y-auto" onKeyDown={(event) => {
+                          if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+                          event.preventDefault();
+                          const options = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+                          const current = options.indexOf(document.activeElement as HTMLButtonElement);
+                          const next = event.key === "Home" ? 0 : event.key === "End" ? options.length - 1 : (current + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length;
+                          options[next]?.focus();
+                        }}>
                           {retroThemes.map((themeOption) => {
                             const isActive = themeOption.id === theme.id;
                             return (
@@ -2039,7 +1207,6 @@ function RetroBoardContent({
                           })}
                         </div>
                       </div>
-                    ) : null}
                   </div>
                 </div>
                 {canManageBoard ? (
@@ -2088,6 +1255,7 @@ function RetroBoardContent({
                       <div className="flex flex-wrap gap-2">
                         <button
                           onClick={() => toggleSortByVotes()}
+                            aria-pressed={sortByVotes}
                           className={`rounded-full border px-3 py-1 text-xs font-semibold ${
                             sortByVotes
                               ? "border-slate-900 bg-slate-900 text-white"
@@ -2099,6 +1267,8 @@ function RetroBoardContent({
                         {isAuthor ? (
                           <button
                             onClick={() => setShowAccess((prev) => !prev)}
+                            aria-expanded={showAccess}
+                            aria-controls="board-admin-access"
                             className="rounded-full border border-white/70 bg-white/80 px-3 py-1 text-xs font-semibold text-slate-600"
                           >
                             {showAccess ? "Hide access" : "Manage access"}
@@ -2127,9 +1297,10 @@ function RetroBoardContent({
             </div>
           </div>
         </div>
+          </details>
 
           {isAuthor && showAccess ? (
-            <div className="rounded-3xl border border-white/70 bg-white/70 p-3 shadow-sm">
+            <div id="board-admin-access" className="rounded-3xl border border-white/70 bg-white/70 p-3 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-base font-display text-slate-900">Admin access</h3>
@@ -2173,6 +1344,9 @@ function RetroBoardContent({
           ) : null}
         </header>
 
+        <SideMission slug={slug} profile={profile} />
+
+        <JourneyBoard key={`${slug}:${profile.id}:${state?.journey ? 'guided' : 'classic'}`} active={!!state?.journey} slug={slug} profile={profile}>{(journeyContext: JourneyBoardContext) => <>
         <section className="relative z-10 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
           {categoryOrder.map((category) => {
             const meta = theme.categories[category];
@@ -2182,6 +1356,7 @@ function RetroBoardContent({
             return (
               <div
                 key={category}
+                data-retro-category={category}
                 className={`glass-panel relative flex h-full flex-col gap-4 bg-gradient-to-br ${meta.gradient} p-4 sm:p-5 ${
                   isHighlighted ? "animate-pulseGlow" : ""
                 }`}
@@ -2196,13 +1371,31 @@ function RetroBoardContent({
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="chip text-[10px]">{noteList.length}</span>
+                      {journeyContext.journeyEnabled && journeyContext.canFacilitate && (category === "well" || category === "didnt") && <ColumnRevealSwitch
+                        label={category === "well" ? "Reveal what went well" : "Reveal what needs improvement"}
+                        checked={journeyContext.revealEnabled[category]}
+                        disabled={journeyContext.revealBusy !== null || room.pending > 0}
+                        busy={journeyContext.revealBusy === category}
+                        descriptionId={`reveal-${category}-status`}
+                        onChange={enabled => { void journeyContext.setReveal(category, enabled).catch(() => {}); }}
+                      />}
                       <span className={`h-3 w-3 rounded-full ${meta.accent}`} />
                     </div>
                   </div>
                   <p className="text-sm text-slate-600">{meta.vibe}</p>
+                  {journeyContext.journeyEnabled && (category === "well" || category === "didnt") && <p
+                    id={`reveal-${category}-status`}
+                    role="status"
+                    data-column-sharing={journeyContext.revealEnabled[category] ? "public" : "private"}
+                    className={`flex items-center gap-1.5 text-[11px] font-medium ${journeyContext.revealEnabled[category] ? 'text-emerald-700' : 'text-slate-500'}`}
+                  >
+                    <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{journeyContext.revealEnabled[category] ? <><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></> : <><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></>}</svg>
+                    {journeyContext.revealBusy === category ? 'Updating reveal…' : journeyContext.revealEnabled[category] ? 'New cards are shared on submit' : 'New cards stay private'}
+                    <span className="sr-only">Already revealed cards remain visible when the switch is turned off.</span>
+                  </p>}
                 </div>
 
-                <div className="rounded-2xl border border-white/70 bg-white/80 p-3.5 shadow-sm sm:p-4">
+                {(!journeyContext.journeyEnabled || category === "action") ? <div className="rounded-2xl border border-white/70 bg-white/80 p-3.5 shadow-sm sm:p-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <span className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-400">
                       Add a card
@@ -2216,8 +1409,15 @@ function RetroBoardContent({
                   </div>
                   <p className="mt-2 text-sm font-medium text-slate-700">{prompts[category]}</p>
                   <textarea
+                    aria-label={`New card in ${meta.title}`}
                     value={drafts[category]}
                     onChange={(event) => handleDraftChange(category, event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing && !room.pending && drafts[category].trim()) {
+                        event.preventDefault();
+                        void handleAddNote(category);
+                      }
+                    }}
                     placeholder={
                       category === "action"
                         ? "Name a concrete improvement. It starts assigned to you, and you can reassign it below."
@@ -2225,6 +1425,7 @@ function RetroBoardContent({
                     }
                     className="mt-3 min-h-[120px] w-full resize-none rounded-xl border border-white/60 bg-white/90 px-4 py-3 text-[15px] leading-6 text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-200"
                   />
+                  <p className="mt-1 text-[11px] text-slate-500">⌘ / Ctrl + Enter to add</p>
 
                   <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
                     <div className="flex flex-wrap gap-2">
@@ -2243,15 +1444,33 @@ function RetroBoardContent({
                       ))}
                     </div>
                     <button
+                      disabled={room.pending > 0 || !drafts[category].trim()}
                       onClick={() => handleAddNote(category)}
                       className="w-full rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-white shadow-sm transition hover:-translate-y-0.5 sm:w-auto"
                     >
                       {meta.cta}
                     </button>
                   </div>
-                </div>
+                </div> : <PrivateWriting category={category} label={meta.title} submitLabel={meta.cta} store={journeyContext.store} reflections={notes.filter(note => note.category !== "action")} />}
 
-                <div className="flex flex-1 flex-col gap-3">
+                {journeyContext.journeyEnabled && (category === "well" || category === "didnt") && (journeyContext.otherActivity[category] ?? 0) > 0 ? (
+                  <div aria-label={`${journeyContext.otherActivity[category]} private cards submitted and waiting for reveal`} className="private-activity rounded-2xl border p-3.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-xs font-semibold text-slate-600">{journeyContext.otherActivity[category]} other participants’ private {journeyContext.otherActivity[category] === 1 ? "card" : "cards"} submitted · waiting for reveal</span>
+                      <span aria-hidden="true" className="text-slate-400">◌</span>
+                    </div>
+                    <div aria-hidden="true" className="mt-3 max-h-80 space-y-2 overflow-y-auto">
+                      {Array.from({ length: journeyContext.otherActivity[category] ?? 0 }, (_, i) => <div key={i} data-private-placeholder className="private-card-placeholder rounded-xl border p-3" style={{ contentVisibility: 'auto', containIntrinsicSize: '80px' }}>
+                        <div className="h-2 w-20 rounded bg-slate-200/90 blur-[1px]" />
+                        <div className="mt-2 h-2 w-full rounded bg-slate-200/80 blur-[2px]" />
+                        <div className="mt-2 h-2 w-3/5 rounded bg-slate-200/70 blur-[2px]" />
+                      </div>)}
+                    </div>
+                    <p className="mt-2 text-[11px] text-slate-500">Note contents stay private until revealed.</p>
+                  </div>
+                ) : null}
+
+                <div className="flex flex-1 flex-col gap-4">
                   {noteList.length ? (
                     noteList.map((note) => {
                       const author = note.authorId ? participantById.get(note.authorId) : undefined;
@@ -2264,7 +1483,7 @@ function RetroBoardContent({
                           authorAvatar={author?.avatar ?? note.avatar}
                           authorColor={author?.color ?? note.color}
                           authorName={author?.name ?? note.author}
-                          participants={participants}
+                          participants={allCrew}
                           actionCompletedLabel={meta.completedLabel}
                           onVote={handleVote}
                           onToggleReaction={handleToggleReaction}
@@ -2297,6 +1516,7 @@ function RetroBoardContent({
             before you end the call.
           </p>
         </section>
+        </>}</JourneyBoard>
       </div>
     </div>
   );
@@ -2327,7 +1547,7 @@ const NoteCard = memo(function NoteCard({
   actionCompletedLabel?: string;
   onVote: (noteId: string) => void;
   onToggleReaction: (noteId: string, sticker: string) => void;
-  onUpdateText: (noteId: string, text: string) => void;
+  onUpdateText: (noteId: string, text: string, expectedText:string) => Promise<void>;
   onUpdateActionDetails: (
     noteId: string,
     payload: {
@@ -2337,12 +1557,14 @@ const NoteCard = memo(function NoteCard({
       ownerColor?: string;
       actionStatus?: ActionStatus;
     }
-  ) => void;
+  ) => Promise<void>;
   onToggleComplete: (noteId: string) => void;
 }) {
   const [isEditing, setIsEditing] = useState(false);
   const [draftText, setDraftText] = useState(note.text);
+  const [editBaseText, setEditBaseText] = useState(note.text);
   const [showReactions, setShowReactions] = useState(false);
+  const [showStamps, setShowStamps] = useState(false);
   const [showOwnerPicker, setShowOwnerPicker] = useState(false);
   const [customOwnerDraft, setCustomOwnerDraft] = useState("");
   const ownerPickerRef = useRef<HTMLDivElement>(null);
@@ -2389,26 +1611,27 @@ const NoteCard = memo(function NoteCard({
   const displayOwnerAvatar = ownerParticipant?.avatar ?? note.ownerAvatar ?? "";
   const displayOwnerColor = ownerParticipant?.color ?? note.ownerColor ?? "#FCA54C";
 
-  const assignOwner = (id: string, name: string, avatar: string, color: string) => {
-    onUpdateActionDetails(note.id, { ownerId: id, ownerName: name, ownerAvatar: avatar, ownerColor: color });
+  const assignOwner = async (id: string, name: string, avatar: string, color: string) => {
+    try { await onUpdateActionDetails(note.id, { ownerId: id, ownerName: name, ownerAvatar: avatar, ownerColor: color }); } catch { return; }
     setShowOwnerPicker(false);
     setCustomOwnerDraft("");
   };
 
-  const assignCustomOwner = () => {
+  const assignCustomOwner = async () => {
     const name = customOwnerDraft.trim();
     if (!name) return;
-    onUpdateActionDetails(note.id, { ownerId: "", ownerName: name, ownerAvatar: "", ownerColor: "" });
+    try { await onUpdateActionDetails(note.id, { ownerId: "", ownerName: name, ownerAvatar: "", ownerColor: "" }); } catch { return; }
     setShowOwnerPicker(false);
     setCustomOwnerDraft("");
   };
 
-  const clearOwner = () => {
-    onUpdateActionDetails(note.id, { ownerId: "", ownerName: "", ownerAvatar: "", ownerColor: "" });
+  const clearOwner = async () => {
+    try { await onUpdateActionDetails(note.id, { ownerId: "", ownerName: "", ownerAvatar: "", ownerColor: "" }); } catch { return; }
   };
 
   return (
-    <div className={`note-card p-4${showOwnerPicker ? " relative z-10" : ""}`}>
+    <div data-note-id={note.id} className={`note-card relative p-4${showOwnerPicker ? " z-10" : ""}`}>
+      <ReactionAtmosphere note={note} />
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-start gap-2">
           {note.sticker && !isAction ? (
@@ -2417,11 +1640,15 @@ const NoteCard = memo(function NoteCard({
             </span>
           ) : null}
           {isEditing ? (
+            <div className="min-w-0 flex-1">
             <textarea
               value={draftText}
               onChange={(event) => setDraftText(event.target.value)}
               className="min-h-[72px] w-full resize-none rounded-xl border border-white/60 bg-white/90 px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-200"
+              aria-label="Edit note"
             />
+            {note.text !== editBaseText ? <p role="status" className="mt-2 text-xs text-amber-900">Someone edited this note. Latest text: {note.text}. Your draft is kept.</p> : null}
+            </div>
           ) : (
             <p
               className={`text-sm leading-relaxed ${
@@ -2463,12 +1690,22 @@ const NoteCard = memo(function NoteCard({
           ) : null}
           {isEditing ? (
             <div className="flex items-center gap-2">
+              {note.text !== editBaseText ? (
+                <button
+                  type="button"
+                  onClick={() => setEditBaseText(note.text)}
+                  className="rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900"
+                  title="Keep your draft and allow saving over the latest note text."
+                >
+                  Keep my draft over latest edit
+                </button>
+              ) : null}
               <button
-                onClick={() => {
+                disabled={note.text !== editBaseText}
+                onClick={async () => {
                   const trimmed = draftText.trim();
                   if (trimmed) {
-                    onUpdateText(note.id, trimmed);
-                    setIsEditing(false);
+                    try { await onUpdateText(note.id, trimmed, editBaseText); setIsEditing(false); } catch {}
                   }
                 }}
                 className="rounded-full bg-slate-900 px-3 py-1 text-xs font-semibold text-white"
@@ -2489,7 +1726,7 @@ const NoteCard = memo(function NoteCard({
             <button
               onClick={() => {
                 setDraftText(note.text);
-                setIsEditing(true);
+                setEditBaseText(note.text); setIsEditing(true);
               }}
               className="rounded-full border border-slate-200 bg-white/80 px-3 py-1 text-xs font-semibold text-slate-600"
             >
@@ -2498,13 +1735,48 @@ const NoteCard = memo(function NoteCard({
           )}
         </div>
       </div>
-      {!isAction && reactionEntries.length ? (
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        {reactionEntries.filter(([key]) => key.startsWith("stamp:")).map(([kind, count]) => {
+          const active = userReactionSet.has(kind);
+          const names = (reactions[kind] ?? []).map(id => participants.find(person => person.id === id)?.name ?? "Teammate");
+          return <button key={kind} data-reaction-key={kind} className="card-stamp-mark" aria-pressed={active} aria-label={`${cardStampLabels[kind] ?? "Stamp"}: ${count}. ${names.join(", ")}. ${active ? "Remove your stamp" : "Add your stamp"}`} title={`${cardStampLabels[kind]} · ${names.join(", ")}`} onClick={event => {
+            if (active && count === 1) event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(".stamp-trigger")?.focus();
+            onToggleReaction(note.id, kind);
+          }}>
+            <CardStamp kind={kind} /><span className="card-stamp-count">{count}</span><span className="text-[10px] font-semibold">{cardStampLabels[kind]}</span>
+          </button>;
+        })}
+        <button type="button" className="stamp-trigger" aria-expanded={showStamps} aria-controls={`stamp-palette-${note.id}`} onClick={() => setShowStamps(value => !value)}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 15v-3c0-2 2-3 2-5a2 2 0 0 1 4 0c0 2 2 3 2 5v3M5 15h14v4H5Zm-1 6h16" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          {showStamps ? "Close stamps" : "Stamp"}
+        </button>
+      </div>
+      {reactionEntries.some(([key]) => key.startsWith("stamp:")) ? <details className="stamp-credits mt-2 text-xs text-slate-500">
+        <summary className="cursor-pointer py-1">Who stamped?</summary>
+        <ul className="mt-1 space-y-1 rounded-xl bg-slate-50 p-3">
+          {reactionEntries.filter(([key]) => key.startsWith("stamp:")).map(([kind]) => <li key={kind}><span className="font-semibold text-slate-700">{cardStampLabels[kind]}: </span>{(reactions[kind] ?? []).map(id => participants.find(person => person.id === id)?.name ?? "Teammate").join(", ")}</li>)}
+        </ul>
+      </details> : null}
+      {showStamps ? <div id={`stamp-palette-${note.id}`} className="stamp-palette" role="group" aria-label="Choose a stamp" onKeyDown={event => {
+        if (event.key === "Escape") { setShowStamps(false); event.currentTarget.closest(".note-card")?.querySelector<HTMLButtonElement>(".stamp-trigger")?.focus(); }
+      }}>
+        <p className="col-span-2 text-xs text-slate-500">Leave your mark. Select it again to remove yours.</p>
+        {cardStampOptions.map(kind => <button key={kind} type="button" aria-label={cardStampLabels[kind]} aria-pressed={userReactionSet.has(kind)} onClick={event => {
+          onToggleReaction(note.id, kind);
+          event.currentTarget.closest(".note-card")?.querySelector<HTMLButtonElement>(".stamp-trigger")?.focus();
+          setShowStamps(false);
+        }}><CardStamp kind={kind} /><span>{cardStampLabels[kind]}</span></button>)}
+      </div> : null}
+      {!isAction && reactionEntries.some(([key]) => !key.startsWith("stamp:")) ? (
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          {reactionEntries.map(([sticker, count]) => {
+          {reactionEntries.filter(([key]) => !key.startsWith("stamp:")).map(([sticker, count]) => {
             const isActive = userReactionSet.has(sticker);
             return (
               <button
                 key={sticker}
+                data-reaction-key={sticker}
+                aria-pressed={isActive}
+                aria-label={`${reactionLabels[sticker] ?? sticker}: ${count}`}
                 onClick={() => onToggleReaction(note.id, sticker)}
                 className={`flex items-center gap-1 rounded-full border px-2 py-1 text-xs font-semibold transition ${
                   isActive ? "border-slate-900 bg-slate-900 text-white" : "border-white/70 bg-white/80"
@@ -2518,12 +1790,16 @@ const NoteCard = memo(function NoteCard({
         </div>
       ) : null}
       {!isAction && showReactions ? (
-        <div className="mt-2 grid grid-cols-6 gap-1 rounded-xl border border-white/70 bg-white/90 p-2 shadow-sm">
-          {stickerOptions.map((sticker) => {
+        <div className="mt-2 grid grid-cols-6 gap-1 rounded-xl border border-white/70 bg-white/90 p-2 shadow-sm" role="group" aria-label="Choose a reaction">
+          {note.category === "didnt" ? <p className="col-span-6 px-1 py-1 text-xs font-medium text-slate-600">Express a concern or show support</p> : null}
+          {(note.category === "didnt" ? [...dissatisfactionStickerOptions, ...positiveStickerOptions] : positiveStickerOptions).map((sticker) => {
             const isActive = userReactionSet.has(sticker);
             return (
               <button
                 key={sticker}
+                aria-label={reactionLabels[sticker] ?? sticker}
+                title={reactionLabels[sticker] ?? sticker}
+                aria-pressed={isActive}
                 onClick={() => {
                   onToggleReaction(note.id, sticker);
                   setShowReactions(false);
@@ -2548,7 +1824,7 @@ const NoteCard = memo(function NoteCard({
               return (
                 <button
                   key={option.id}
-                  onClick={() => onUpdateActionDetails(note.id, { actionStatus: option.id })}
+                  onClick={() => { void onUpdateActionDetails(note.id, { actionStatus: option.id }).catch(() => {}); }}
                   className={`rounded-full px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.2em] ${
                     isActive
                       ? "bg-slate-900 text-white"
@@ -2601,7 +1877,7 @@ const NoteCard = memo(function NoteCard({
               </button>
             )}
             {showOwnerPicker && (
-              <div className="absolute left-0 right-0 top-full z-50 mt-1 rounded-2xl border border-white/70 bg-white/95 shadow-bloom backdrop-blur-sm p-2">
+              <div data-open="true" className="retro-popover absolute left-0 right-0 top-full z-50 mt-1 rounded-2xl border border-white/70 bg-white/95 shadow-bloom backdrop-blur-sm p-2">
                 {participants.length > 0 && (
                   <>
                     <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-widest text-slate-400">
@@ -2934,31 +2210,4 @@ function countReactions(reactions: Record<string, string[]>): Record<string, num
     acc[sticker] = users.length;
     return acc;
   }, {});
-}
-
-function readLiveField<T>(
-  source:
-    | { get?: (key: string) => unknown }
-    | Record<string, unknown>
-    | null
-    | undefined,
-  key: string,
-  fallback: T
-) {
-  if (!source) return fallback;
-  const sourceWithGetter = source as { get?: (key: string) => unknown };
-  if (typeof sourceWithGetter.get === "function") {
-    const value = sourceWithGetter.get(key) as T | null | undefined;
-    return value ?? fallback;
-  }
-  const record = source as Record<string, unknown>;
-  const value = record[key] as T | null | undefined;
-  return value ?? fallback;
-}
-
-function formatDuration(ms: number) {
-  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }

@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { chromium } from 'playwright';
+import { expect } from 'playwright/test';
+
+const base = process.env.RETRO_TEST_URL ?? 'http://127.0.0.1:3011';
+assert.equal(new URL(base).hostname, '127.0.0.1', 'This check creates only local fixtures');
+const browser = await chromium.launch({ headless: true, args: ['--enable-webgl', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+const contexts = [];
+const slug = `runner-ui-${Date.now()}`;
+const errors = [];
+const wait = { timeout: 20000 };
+let created = false;
+const parse = async response => {
+  assert.ok(response.ok(), `HTTP ${response.status()} ${new URL(response.url()).pathname}`);
+  return response.json();
+};
+try {
+  for (const email of ['demo@retro.local', 'user01@retro.local']) {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce' });
+    contexts.push(context);
+    await parse(await context.request.post(`${base}/api/auth/login`, { data: { email, password: 'RetroLocal123!' } }));
+  }
+  const [ownerContext, playerContext] = contexts;
+  await parse(await ownerContext.request.post(`${base}/api/boards`, { data: { slug, title: 'Side mission browser check' } }));
+  created = true;
+  const command = async (context, command) => {
+    const room = await parse(await context.request.get(`${base}/api/boards/${slug}/realtime`));
+    return context.request.post(`${base}/api/boards/${slug}/commands`, { data: { epoch: room.epoch, commandId: randomUUID(), command } });
+  };
+  const [owner, player] = await Promise.all(contexts.map(context => context.newPage()));
+  for (const page of [owner, player]) page.on('pageerror', error => errors.push(error.message));
+  await Promise.all([owner, player].map(page => page.goto(`${base}/board/${slug}`, { waitUntil: 'domcontentloaded' })));
+  await expect(player.locator('[data-connection-status="live"]')).toBeVisible(wait);
+  const columns = player.locator('[data-retro-category]');
+  await expect(columns).toHaveCount(3, wait);
+  const before = await columns.first().boundingBox();
+  await expect(player.locator('canvas')).toHaveCount(0);
+  await player.locator('[data-side-mission-launcher]').click();
+  const dialog = player.getByRole('dialog', { name: 'Side mission', exact: true });
+  await expect(dialog).toBeVisible(wait);
+  await expect(dialog.locator('canvas')).toHaveCount(0);
+  let releaseStart;
+  let reportStart;
+  const release = new Promise(resolve => { releaseStart = resolve; });
+  const started = new Promise(resolve => { reportStart = resolve; });
+  const delayStart = async route => {
+    if (route.request().postDataJSON()?.command?.type !== 'game.start') return route.continue();
+    const response = await route.fetch();
+    reportStart();
+    await release;
+    await route.fulfill({ response });
+  };
+  await player.route(`**/api/boards/${slug}/commands`, delayStart);
+  await dialog.getByRole('button', { name: 'Play', exact: true }).click();
+  await started;
+  await player.keyboard.press('Escape');
+  releaseStart();
+  await expect.poll(async () => {
+    const saved = await parse(await ownerContext.request.get(`${base}/api/boards/${slug}/realtime`));
+    return Object.values(saved.state.sideMission?.runs ?? {}).every(run => run.settled);
+  }, wait).toBe(true);
+  await expect(player.locator('canvas')).toHaveCount(0);
+  await player.unroute(`**/api/boards/${slug}/commands`, delayStart);
+  await player.evaluate(key => localStorage.setItem(key, JSON.stringify({ runId: 'obsolete-run', ticks: 5, jumps: [] })), `retro:side-mission:${slug}:local-test-user-01`);
+  await player.reload({ waitUntil: 'domcontentloaded' });
+  await expect(player.locator('[data-connection-status="live"]')).toBeVisible(wait);
+  await player.locator('[data-side-mission-launcher]').click();
+  await dialog.getByRole('button', { name: 'Discard unsaved run', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Play', exact: true })).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(dialog.locator('canvas')).toBeVisible(wait);
+  await expect(player.locator('[data-runner-score]')).not.toHaveText('0', wait);
+  const after = await columns.first().boundingBox();
+  assert.equal(before.width, after.width, 'Opening the game preserves card column width');
+  await mkdir('.audit/game', { recursive: true });
+  await player.screenshot({ path: '.audit/game/desktop-playing.png', fullPage: true });
+  await player.keyboard.press('Escape');
+  await expect(dialog).not.toBeVisible(wait);
+  await expect(player.locator('canvas')).toHaveCount(0);
+  await expect.poll(async () => {
+    const saved = await parse(await ownerContext.request.get(`${base}/api/boards/${slug}/realtime`));
+    return Object.values(saved.state.sideMission?.runs ?? {}).every(run => run.settled);
+  }, wait).toBe(true);
+  await expect(player.locator('[data-side-mission-launcher]')).toBeFocused();
+  await player.setViewportSize({ width: 390, height: 844 });
+  await player.locator('[data-side-mission-launcher]').click();
+  await expect(dialog).toBeVisible();
+  assert.equal(await player.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'Mobile has no horizontal overflow');
+  await dialog.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(dialog.locator('canvas')).toBeVisible(wait);
+  await expect(dialog.getByRole('button', { name: 'Jump', exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Jump', exact: true }).click();
+  await player.screenshot({ path: '.audit/game/mobile-playing.png', fullPage: true });
+  const current = await parse(await ownerContext.request.get(`${base}/api/boards/${slug}/realtime`));
+  await parse(await command(ownerContext, { type: 'journey.reveal.set', category: 'well', enabled: true, expectedVersion: current.state.journey.version }));
+  await expect(dialog).not.toBeVisible(wait);
+  await expect(player.locator('canvas')).toHaveCount(0);
+  await player.locator('[data-side-mission-launcher]').click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Play', exact: true })).toBeDisabled();
+  await expect(dialog.locator('[data-game-leaderboard]')).toBeVisible();
+  const rejected = await command(playerContext, { type: 'game.start', runId: randomUUID() });
+  assert.equal(rejected.status(), 409, 'Server rejects new runs during discussion');
+  const updated = await parse(await ownerContext.request.get(`${base}/api/boards/${slug}/realtime`));
+  await parse(await command(ownerContext, { type: 'journey.reveal.set', category: 'well', enabled: false, expectedVersion: updated.state.journey.version }));
+  await player.reload({ waitUntil: 'domcontentloaded' });
+  await expect(player.locator('[data-connection-status="live"]')).toBeVisible(wait);
+  await player.locator('[data-side-mission-launcher]').click();
+  await expect(dialog).toBeVisible(wait);
+  await expect(dialog.getByRole('button', { name: 'Play', exact: true })).toBeDisabled();
+  const final = await parse(await ownerContext.request.get(`${base}/api/boards/${slug}/realtime`));
+  assert.ok(final.state.sideMission.closedAt, 'Discussion lock survives hiding the column');
+  assert.ok(Object.values(final.state.sideMission.bests).some(best => best.score > 0), 'A real played score is saved');
+  assert.deepEqual(errors, [], 'No browser runtime errors');
+  await writeFile('.audit/game/browser-verification.json', JSON.stringify({ passed: true, slug, viewports: ['1440x1000', '390x844'], checked: ['lazy loading', 'unchanged card width', 'keyboard dismissal and focus', 'mobile jump', 'cross-client reveal closes game', 'server rejects discussion starts', 'leaderboard remains accessible', 'reveal latch persists after hiding and refresh'], browserErrors: errors }, null, 2));
+  console.log('Passed side mission browser checks on desktop and mobile with two authenticated users.');
+} finally {
+  await Promise.all(contexts.flatMap(context => context.pages()).map(page => page.close()));
+  if (created) await contexts[0].request.delete(`${base}/api/boards/${slug}`);
+  await Promise.all(contexts.map(context => context.close()));
+  await browser.close();
+}

@@ -1,0 +1,23 @@
+# Reactions, stamps and future cursors
+
+Each card has two expression paths. **Add reaction** is a quick emoji response. The middle column additionally offers Concerned 😕, Disappointed 😞, Struggling 😣, Frustrated 😤, Sad 😢 and Needs improvement 👎. Existing positive choices remain available there so people can support a concern, rather than only express dissatisfaction.
+
+**Stamp** opens an inline, labelled palette: Love it (violet heart seal), Great idea (amber lightbulb), Let's discuss (blue speech bubbles), Needs work (terracotta caution seal). All cards, including actions, accept stamps. Tap one to apply it; the palette closes and focus returns to Stamp. Press Escape to close the palette. The resulting stamp shows its count, highlights your participation, and lists participants on hover. Activating it again adds or removes only your own participation. Stamps aggregate by type, so 50 people's marks occupy at most four stamp positions rather than covering the card text.
+
+The artwork uses lightweight SVG, rounded strokes, perforated seal edges and small static rotations. Palette choices include text and selected-state outlines; color is not the sole meaning. Native buttons remain keyboard accessible and mobile targets are at least 44px high. **Who stamped?** expands participant attribution for touch and keyboard users, including saved members who are now offline. Screen-reader labels also include these names. Removing the last mark returns focus to the persistent Stamp button.
+
+New positive reactions produce a shared blast of 48 native emoji particles, with the selected emoji as the large central accent and sparkles mixed into the celebration. Three particle sizes create depth; upward launch, outward spread, rotation and gravity create an arc instead of a simple linear scatter. Dissatisfied emojis and Needs work use the selected expression in a heavier falling cascade with lateral drift. A brief caption identifies the reaction and card. Effects last about 2–3 seconds, with a smaller pulse at the affected card. They use Web Animations with transform and opacity, without moving the card or text or blocking clicks. Same-tone bursts have a 1.2-second cooldown and new effects replace active effects. Initial loading, reloading saved marks and removing reactions do not replay the shared effect. Reduced motion hides the decorative layers and cancels active effects; the saved reaction/stamp remains static feedback.
+
+Managed persistence uses the existing authenticated `note.reaction` desired-state command, with allowlisted `stamp:*` keys and arrays of actor IDs. Votes, permissions and archives use the same existing transaction path. Managed Liveblocks fallback and the legacy adapter accept the same expression catalog. No production data migration is required for the new catalog.
+
+## Cursor interaction to add later
+
+Ably Spaces will handle temporary cursor positions and cursor labels separately from durable card marks. A cursor can briefly carry the selected stamp while a person applies it, with a small trail into the lasting mark. The first stamp release does not require dragging or cursor positioning: placing a stamp anywhere on a card means attaching it to that card.
+
+Cursor updates should use board-relative coordinates, throttle movement, fade idle pointers, and show names briefly on movement or hover. At larger sessions, avoid streaming every idle user's cursor; prioritize active pointers and check message quotas. Future Spaces authentication needs additional scoped channel capabilities, and the room provider should expose its existing Ably client for reuse. Spaces and live cursors are not implemented in this change.
+
+## Verification
+
+`npm test` covers durable dissatisfied reactions and stamps, retry idempotence and removing only one's own mark. `node tests/board-visual.mjs` runs the real components with mocked HTTP and checks applying/removing a stamp, positive and dissatisfied playback, remotely added reactions, stopping active effects for reduced motion, mobile overflow and browser errors. This is component evidence, not a multi-user vendor load test. Screenshots are temporary files under `/tmp/retro-visual`.
+
+`node tests/live-reactions.mjs` verifies positive and negative effects in two independently signed-in local browser contexts using the real Ably integration. It checks visible on-screen particle opacity on actor and observer screens, captures screenshots under `/tmp/retro-live-reactions`, checks reduced-motion cancellation, and restores the test actor’s original reactions. This is a two-user functional check, not a 50-user load test.

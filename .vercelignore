@@ -1,0 +1,7 @@
+.git
+.local
+.audit
+.env*
+data
+tests
+tsconfig.tsbuildinfo

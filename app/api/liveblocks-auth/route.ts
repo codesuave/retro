@@ -2,6 +2,9 @@ import { Liveblocks } from "@liveblocks/node";
 import pool from "@/lib/db";
 import { getSessionUser, setActiveGroupForCurrentSession } from "@/lib/auth";
 
+import { getRoomBootstrap, isManagedBoard, realtimeError } from "@/lib/realtime-server";
+import { RoomError } from "@/lib/realtime-model";
+
 const secret = process.env.LIVEBLOCKS_SECRET_KEY;
 
 const liveblocks = secret ? new Liveblocks({ secret }) : null;
@@ -12,7 +15,7 @@ export async function POST(request: Request) {
     return Response.json({ error: "Missing LIVEBLOCKS_SECRET_KEY" }, { status: 500 });
   }
 
-  const body = await request.json();
+  const body = await request.json().catch(() => null);
   const room = String(body?.room || "");
   const user = body?.user || {};
 
@@ -31,6 +34,17 @@ export async function POST(request: Request) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  if (typeof body?.slug === "string") {
+    try {
+      const bootstrap = await getRoomBootstrap(body.slug, sessionUser);
+      if (bootstrap.mode !== "managed" || bootstrap.provider !== "liveblocks" || bootstrap.roomId !== room || bootstrap.epoch !== body.epoch) throw new RoomError(403, "Room provider changed");
+      const session = liveblocks.prepareSession(sessionUser.id, { userInfo: { name: sessionUser.name, avatar: typeof user.avatar === "string" ? user.avatar.slice(0,100) : "", color: typeof user.color === "string" ? user.color.slice(0,100) : "" } });
+      session.allow(room, session.READ_ACCESS);
+      const response = await session.authorize();
+      return new Response(response.body, { status: response.status, headers: { "Content-Type": "application/json" } });
+    } catch (error) { return realtimeError(error); }
+  }
+
   const { rows } = await pool.query<{ id: string; group_id: string }>(
     "SELECT id, group_id FROM boards WHERE slug = $1",
     [room]
@@ -45,6 +59,8 @@ export async function POST(request: Request) {
     });
     return Response.json({ error: "Board not found" }, { status: 404 });
   }
+
+  if (await isManagedBoard(board.id)) return Response.json({ error: "Managed rooms require scoped authorization" }, { status: 403 });
 
   const hasBoardAccess = Boolean(board && sessionUser.groups.some((group) => group.id === board.group_id));
 
