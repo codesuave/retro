@@ -7,6 +7,7 @@ import { slugify, titleFromSlug } from "@/lib/retro";
 import { loadProfile, sanitizeName, saveProfile, type UserProfile } from "@/lib/profile";
 import type { BoardSummary, SessionUser } from "@/lib/session";
 import LoadingAnimation from "@/components/LoadingAnimation";
+import CloudsBackground from "@/components/CloudsBackground";
 
 const lobbyScope = "lobby";
 
@@ -455,7 +456,8 @@ function HomeContent({
 
   return (
     <main className="lobby-shell">
-      <div className="mx-auto flex max-w-6xl flex-col gap-8">
+      <CloudsBackground />
+      <div className="lobby-content mx-auto flex max-w-6xl flex-col gap-8">
         <header className="lobby-header">
           <span className="chip">
             <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-emerald-500" />

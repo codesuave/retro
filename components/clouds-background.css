@@ -1,0 +1,35 @@
+.clouds-background {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: linear-gradient(160deg, #e0f0f4 0%, #f1f7fa 45%, #fff2df 100%);
+}
+
+.clouds-background .vanta-canvas {
+  display: block;
+  opacity: 1;
+}
+
+.clouds-background::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgb(248 250 252 / 4%), rgb(248 250 252 / 12%));
+}
+
+.lobby-shell {
+  position: relative;
+  isolation: isolate;
+  min-height: 100svh;
+}
+
+.lobby-shell > .lobby-content {
+  position: relative;
+  z-index: 1;
+}
+
+.lobby-shell .glass-panel {
+  background-color: rgb(255 255 255 / 94%);
+}
